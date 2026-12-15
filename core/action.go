@@ -111,17 +111,14 @@ func handleAction(action *Action, result ActionResult) {
 		return
 	case forceGcMethod:
 		var forceFreeOSMemory, purge bool
-		if action.Data != nil {
-			if strVal, ok := action.Data.(string); ok {
-				forceFreeOSMemory = strVal == "true" || strVal == "free"
-				purge = strVal == "true"
-			} else if boolVal, ok := action.Data.(bool); ok {
-				forceFreeOSMemory = boolVal
-				purge = boolVal
-			}
+		if strVal, ok := action.Data.(string); ok {
+			forceFreeOSMemory = strVal == "true" || strVal == "free"
+			purge = strVal == "true"
+		} else if boolVal, ok := action.Data.(bool); ok {
+			forceFreeOSMemory = boolVal
+			purge = boolVal
 		}
-		handleForceGc(forceFreeOSMemory, purge)
-		result.success(true)
+		result.success(handleForceGc(forceFreeOSMemory, purge))
 		return
 	case shutdownMethod:
 		result.success(handleShutdown())
@@ -238,11 +235,35 @@ func handleAction(action *Action, result ActionResult) {
 	case cancelLocalPingMethod:
 		result.success(toolbox.HandleCancelLocalPing())
 		return
+	case startTracerouteMethod:
+		result.success(toolbox.HandleStartTraceroute(action.Data.(string)))
+		return
+	case cancelTracerouteMethod:
+		result.success(toolbox.HandleCancelTraceroute())
+		return
+	case parseNodesMethod:
+		result.success(handleParseNodes(action.Data.(string)))
+		return
+	case registerWarpMethod:
+		result.success(toolbox.HandleRegisterWarp())
+		return
+	case testNodeMethod:
+		result.success(toolbox.HandleTestNode(action.Data.(string)))
+		return
+	case getOverlayStatusMethod:
+		result.success(handleGetOverlayStatus(action.Data.(string)))
+		return
+	case pruneOverlayMethod:
+		result.success(handlePruneOverlay(action.Data.(string)))
+		return
 	case routeTraceMethod:
 		result.success(toolbox.HandleRouteTrace(action.Data.(string)))
 		return
 	case dnsQueryMethod:
 		result.success(toolbox.HandleDnsQuery(action.Data.(string)))
+		return
+	case dnsTraceMethod:
+		result.success(toolbox.HandleDnsTrace(action.Data.(string)))
 		return
 	case mrsPrepareMethod:
 		result.success(toolbox.HandleMrsPrepare())
@@ -352,6 +373,32 @@ func handleAction(action *Action, result ActionResult) {
 		}
 		result.success(content)
 		return
+	case updateExpandedProviderMethod:
+		var params UpdateExpandedProviderParams
+		if err := json.Unmarshal([]byte(action.Data.(string)), &params); err != nil {
+			result.error(err)
+			return
+		}
+		changed, err := handleUpdateExpandedProvider(&params)
+		if err != nil {
+			result.error(err)
+			return
+		}
+		result.success(map[string]bool{"changed": changed})
+		return
+	case getProxyConfigMethod:
+		params := &ProxyConfigParams{Setup: defaultSetupParams()}
+		if err := UnmarshalJson([]byte(action.Data.(string)), params); err != nil {
+			result.error(err)
+			return
+		}
+		data, err := handleGetProxyConfig(params)
+		if err != nil {
+			result.error(err)
+			return
+		}
+		result.success(data)
+		return
 	case getConfigMethod:
 		paramsString := action.Data.(string)
 		var params GetConfigParams
@@ -373,6 +420,10 @@ func handleAction(action *Action, result ActionResult) {
 	case closeGroupConnectionsMethod:
 		groupName := action.Data.(string)
 		result.success(handleCloseGroupConnections(groupName))
+		return
+	case checkDialerUDPMethod:
+		name := action.Data.(string)
+		result.success(handleCheckDialerUDP(name))
 		return
 	case getExternalProvidersMethod:
 		result.success(handleGetExternalProviders())

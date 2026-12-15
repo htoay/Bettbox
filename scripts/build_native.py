@@ -21,12 +21,30 @@ out_dir = options.output_dir or (root / 'ohos' / 'entry' / 'libs' / 'arm64-v8a')
 out_dir.mkdir(parents=True, exist_ok=True)
 
 ndk = find_native_sdk()
-clang = ndk / 'llvm' / 'bin' / 'aarch64-unknown-linux-ohos-clang'
-readelf = ndk / 'llvm' / 'bin' / 'llvm-readelf'
-strip = ndk / 'llvm' / 'bin' / 'llvm-strip'
+if os.name == 'nt':
+    clang = ndk / 'llvm' / 'bin' / 'clang.exe'
+    readelf = ndk / 'llvm' / 'bin' / 'llvm-readelf.exe'
+    strip = ndk / 'llvm' / 'bin' / 'llvm-strip.exe'
+else:
+    clang = ndk / 'llvm' / 'bin' / 'aarch64-unknown-linux-ohos-clang'
+    readelf = ndk / 'llvm' / 'bin' / 'llvm-readelf'
+    strip = ndk / 'llvm' / 'bin' / 'llvm-strip'
 
 if not clang.is_file():
     raise SystemExit(f'缺少鸿蒙 NDK 编译器：{clang}')
+
+
+def _no_space_path(p: Path) -> str:
+    """Windows 下 cc-rs / bindgen / cgo 按空格拆参且会转义反斜杠，转为 8.3 短路径 + 正斜杠。"""
+    s = str(p)
+    if os.name == 'nt':
+        if ' ' in s:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(512)
+            if ctypes.windll.kernel32.GetShortPathNameW(s, buf, len(buf)) > 0:
+                s = buf.value
+        s = s.replace('\\', '/')
+    return s
 
 
 def rust_ohos_env(sdk=None) -> dict:
@@ -48,7 +66,7 @@ def rust_ohos_env(sdk=None) -> dict:
     llvm = None
     sysroot = None
     for b in bases:
-        cand = Path(b) / 'llvm' / 'bin' / 'aarch64-unknown-linux-ohos-clang'
+        cand = Path(b) / 'llvm' / 'bin' / ('clang.exe' if _os.name == 'nt' else 'aarch64-unknown-linux-ohos-clang')
         if llvm is None and cand.exists():
             llvm = cand
         cand_sys = Path(b) / 'sysroot'
@@ -56,22 +74,45 @@ def rust_ohos_env(sdk=None) -> dict:
             sysroot = cand_sys
     if llvm is None or sysroot is None:
         return env
-    env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER"] = str(llvm)
-    env["CC_aarch64_unknown_linux_ohos"] = str(llvm)
-    env["CFLAGS_aarch64_unknown_linux_ohos"] = f"--target=aarch64-linux-ohos --sysroot={sysroot}"
-    rustflags = (f"-C link-arg=--target=aarch64-linux-ohos "
-                 f"-C link-arg=--sysroot={sysroot} "
-                 f"-C link-arg=-Wl,-z,max-page-size=16384")
-    env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "") + " " + rustflags).strip()
+    sysroot_str = _no_space_path(sysroot)
+    sysroot_arg = f'--sysroot={sysroot_str}'
+    env["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER"] = _no_space_path(llvm)
+    env["CC_aarch64_unknown_linux_ohos"] = _no_space_path(llvm)
+    ar_bin = Path(llvm).parent / ('llvm-ar.exe' if _os.name == 'nt' else 'llvm-ar')
+    if ar_bin.is_file():
+        env["AR_aarch64_unknown_linux_ohos"] = _no_space_path(ar_bin)
+    env["CFLAGS_aarch64_unknown_linux_ohos"] = f"--target=aarch64-linux-ohos {sysroot_arg}"
+    # 使用 CARGO_ENCODED_RUSTFLAGS（\x1f 分隔），避免 Windows 路径含空格（如 Program Files）时被拆断
+    rustflags_list = [
+        "-C", "link-arg=--target=aarch64-linux-ohos",
+        "-C", f"link-arg=--sysroot={sysroot_str}",
+        "-C", "link-arg=-Wl,-z,max-page-size=16384",
+    ]
+    existing = env.pop("RUSTFLAGS", "").strip()
+    if existing:
+        rustflags_list = existing.split() + rustflags_list
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rustflags_list)
 
     # rquickjs 在鸿蒙 target 下必须开启 bindgen（见 plugins/code_forge/rust/Cargo.toml：
     # `cfg(target_env = "ohos")`），bindgen 需要 NDK 自带的 libclang 与目标 sysroot 头文件，
     # 否则 rquickjs-sys 会去 include 不存在的 bindings/aarch64-unknown-linux-ohos.rs 而编译失败。
     # 这里从已探测到的 NDK 布局推导，避免在仓库里写死本机路径。
-    libclang_dir = Path(llvm).parent.parent / 'lib'
+    libclang_dir = Path(llvm).parent if _os.name == 'nt' else Path(llvm).parent.parent / 'lib'
     if libclang_dir.is_dir():
         env["LIBCLANG_PATH"] = str(libclang_dir)
-    env["BINDGEN_EXTRA_CLANG_ARGS"] = f"--sysroot={sysroot}"
+    bindgen_args = [sysroot_arg]
+    clang_inc_root = Path(llvm).parent.parent / 'lib' / 'clang'
+    if clang_inc_root.is_dir():
+        for ver_dir in sorted(clang_inc_root.iterdir(), reverse=True):
+            inc = ver_dir / 'include'
+            if inc.is_dir():
+                bindgen_args.append(f'-isystem{_no_space_path(inc)}')
+                break
+    for sub in ('usr/include/aarch64-linux-ohos', 'usr/include'):
+        inc = Path(sysroot) / sub
+        if inc.is_dir():
+            bindgen_args.append(f'-isystem{_no_space_path(inc)}')
+    env["BINDGEN_EXTRA_CLANG_ARGS"] = " ".join(bindgen_args)
     return env
 
 
@@ -81,8 +122,9 @@ def build_rust():
     print('=== [1/2] 编译 Rust code_forge 核心 ===', flush=True)
     rust_dir = root / 'plugins' / 'code_forge' / 'rust'
     env = os.environ.copy()
-    env['CC_aarch64_unknown_linux_ohos'] = str(clang)
-    env['CFLAGS_aarch64_unknown_linux_ohos'] = f'--target=aarch64-linux-ohos --sysroot={ndk / "sysroot"}'
+    env['CC_aarch64_unknown_linux_ohos'] = _no_space_path(clang)
+    sysroot_str = _no_space_path(ndk / "sysroot")
+    env['CFLAGS_aarch64_unknown_linux_ohos'] = f'--target=aarch64-linux-ohos --sysroot={sysroot_str}'
     subprocess.run(
         ['cargo', 'build', '--target', 'aarch64-unknown-linux-ohos', '--release'],
         cwd=rust_dir,
@@ -109,14 +151,15 @@ def build_go():
     goroot = subprocess.check_output([go, 'env', 'GOROOT'], cwd=root / 'core', env=env, text=True).strip()
 
     overlay = go_overlay(root, goroot)
-    flags = f'--target=aarch64-linux-ohos --sysroot={ndk / "sysroot"}'
+    sysroot_str = _no_space_path(ndk / "sysroot")
+    flags = f'--target=aarch64-linux-ohos --sysroot={sysroot_str}'
 
     build_env = env.copy()
     build_env.update(
         GOOS='linux',
         GOARCH='arm64',
         CGO_ENABLED='1',
-        CC=str(clang),
+        CC=_no_space_path(clang),
         CGO_CFLAGS=flags,
         CGO_LDFLAGS=f'{flags} -Wl,-z,max-page-size=16384',
     )

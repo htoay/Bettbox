@@ -9,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 class AppPath {
   static AppPath? _instance;
   Completer<Directory> dataDir = Completer();
-  Completer<Directory> downloadDir = Completer();
+  Completer<Directory?> downloadDir = Completer();
   Completer<Directory> tempDir = Completer();
   late String appDirPath;
   late final bool isPortable;
@@ -53,12 +53,10 @@ class AppPath {
         tempDir.complete(Directory.systemTemp);
       });
     }
-    getDownloadsDirectory().then((value) {
-      downloadDir.complete(value ?? Directory.systemTemp);
-    }).catchError((e) {
-      commonPrint.log('getDownloadsDirectory error: $e');
-      downloadDir.complete(Directory.systemTemp);
-    });
+    getDownloadsDirectory().then(
+      (value) => downloadDir.complete(value),
+      onError: (_) => downloadDir.complete(),
+    );
   }
 
   factory AppPath() {
@@ -160,7 +158,7 @@ class AppPath {
       Process.runSync('chmod', ['0755', external.path]);
       stampFile.writeAsStringSync(currentStamp);
     } catch (e) {
-      commonPrint.warn('Failed to sync AppImage core: $e');
+      commonPrint.warn('Sync AppImage core failed: $e', module: 'System');
     }
   }
 
@@ -196,9 +194,9 @@ class AppPath {
     return null;
   }
 
-  Future<String> get downloadDirPath async {
+  Future<String?> get downloadDirPath async {
     final directory = await downloadDir.future;
-    return directory.path;
+    return directory?.path;
   }
 
   Future<String> get homeDirPath async {
@@ -289,6 +287,11 @@ class AppPath {
     final directory = Directory(join(await homeDirPath, 'relay'));
     await directory.create(recursive: true);
     return directory.path;
+  }
+
+  Future<String> get wallpaperPath async {
+    final directory = await dataDir.future;
+    return join(directory.path, 'wallpaper');
   }
 
   Future<String> get uiPath async {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/netip"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -118,6 +119,7 @@ func updateListeners() {
 	listeners := currentConfig.Listeners
 	general := currentConfig.General
 	listener.PatchInboundListeners(listeners, tunnel.Tunnel, true)
+	listener.PatchTunnel(currentConfig.Tunnels, tunnel.Tunnel)
 	listener.SetAllowLan(general.AllowLan)
 	inbound.SetSkipAuthPrefixes(general.SkipAuthPrefixes)
 	inbound.SetAllowedIPs(general.LanAllowedIPs)
@@ -132,6 +134,9 @@ func updateListeners() {
 	listener.ReCreateVmess(general.VmessConfig, tunnel.Tunnel)
 	listener.ReCreateTuic(general.TuicServer, tunnel.Tunnel)
 	if !features.Android {
+		if general.Tun.Enable {
+			syncTunInet6(currentConfig, currentTunInet6)
+		}
 		listener.ReCreateTun(general.Tun, tunnel.Tunnel)
 	}
 }
@@ -270,15 +275,13 @@ func updateConfig(params *UpdateParams) {
 		general.Tun.DNSHijack = *params.Tun.DNSHijack
 		general.Tun.Stack = *params.Tun.Stack
 		general.Tun.DisableICMPForwarding = *params.Tun.DisableICMPForwarding
+		routeFakeIP(currentConfig)
 	}
 
 	updateListeners()
 }
 
-var (
-	mmdbUnloaded bool
-	asnUnloaded  bool
-)
+var geoDataLock sync.Mutex
 
 func checkActiveGeoUsage() (hasMMDB, hasSite, hasASN bool) {
 	for _, r := range tunnel.Rules() {
@@ -345,29 +348,19 @@ func checkActiveGeoUsage() (hasMMDB, hasSite, hasASN bool) {
 }
 
 func tryUnloadGeoData() {
+	geoDataLock.Lock()
+	defer geoDataLock.Unlock()
 	hasMMDB, _, hasASN := checkActiveGeoUsage()
 
-	if hasMMDB {
-		mmdbUnloaded = false
-	} else if !mmdbUnloaded && geodata.GeoIpEnable() {
+	if !hasMMDB && geodata.GeoIpEnable() {
 		if _, err := os.Stat(constant.Path.MMDB()); err == nil {
-			if reader := mmdb.IPInstance().Reader; reader != nil {
-				_ = reader.Close()
-			}
-			mmdb.ReloadIP()
-			mmdbUnloaded = true
+			_ = mmdb.ReplaceIP(nil)
 		}
 	}
 
-	if hasASN {
-		asnUnloaded = false
-	} else if !asnUnloaded && geodata.ASNEnable() {
+	if !hasASN && geodata.ASNEnable() {
 		if _, err := os.Stat(constant.Path.ASN()); err == nil {
-			if reader := mmdb.ASNInstance().Reader; reader != nil {
-				_ = reader.Close()
-			}
-			mmdb.ReloadASN()
-			asnUnloaded = true
+			_ = mmdb.ReplaceASN(nil)
 		}
 	}
 }
@@ -383,12 +376,13 @@ func residentRawConfig(raw *config.RawConfig) *config.RawConfig {
 }
 
 type preparedSetup struct {
-	key    string
-	rawCfg *config.RawConfig
-	cfg    *config.Config
-	global string
-	expire time.Time
-	reused bool
+	key      string
+	rawCfg   *config.RawConfig
+	cfg      *config.Config
+	global   string
+	tunInet6 []netip.Prefix
+	expire   time.Time
+	reused   bool
 }
 
 var (
@@ -489,12 +483,13 @@ func prepareSetup(params *SetupParams) (*preparedSetup, error) {
 		return nil, err
 	}
 
+	tunInet6 := prepareRawTunIPv6(rawCfg)
 	cfg, err := config.ParseRawConfig(rawCfg)
 	if err != nil {
 		return nil, err
 	}
-	ensureTunInet6(cfg)
-	return &preparedSetup{key: key, rawCfg: rawCfg, cfg: cfg, global: global}, nil
+	routeFakeIP(cfg)
+	return &preparedSetup{key: key, rawCfg: rawCfg, cfg: cfg, global: global, tunInet6: tunInet6}, nil
 }
 
 func setupConfig(params *SetupParams) (global string, err error) {
@@ -518,10 +513,16 @@ func setupConfig(params *SetupParams) (global string, err error) {
 	preloadBundledRuleSets(prepared.rawCfg)
 	applyStart := time.Now()
 	oldProxies, oldProviders := tunnel.Proxies(), tunnel.Providers()
+	closeOverlays(oldProxies, oldProviders)
 	currentConfig = prepared.cfg
+	geoDataLock.Lock()
 	currentRawConfig = residentRawConfig(prepared.rawCfg)
+	geoDataLock.Unlock()
+	currentTunInet6 = prepared.tunInet6
+	rememberGroupNows(nil)
 	hub.ApplyConfig(currentConfig)
 	closeIdleOutbounds(oldProxies, oldProviders)
+	closeStaleWireGuards(oldProxies, oldProviders)
 	resetGroupShapes()
 	resetDelayState()
 	selectedMap := params.SelectedMap
@@ -532,6 +533,10 @@ func setupConfig(params *SetupParams) (global string, err error) {
 	}
 	patchSelectGroup(selectedMap)
 	updateListeners()
+	storeAutoOverlays(params.Patch)
+	if isRunning {
+		activateAutoOverlays()
+	}
 	tryUnloadGeoData()
 	debug.FreeOSMemory()
 	schedulePermissionSync()

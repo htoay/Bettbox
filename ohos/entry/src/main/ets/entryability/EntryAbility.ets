@@ -38,9 +38,8 @@ export default class EntryAbility extends FlutterAbility {
     if (!uri) {
       return;
     }
-    // 用 warn 而非 info：release 包（app.json5 debug:false）的 info 级 hilog 会被系统过滤。
-    // 深链是用户主动触发且低频的事件，留痕比省这一行更有价值（排障时先看这行有没有）。
-    hilog.warn(DOMAIN, TAG, 'handleAppLink: %{public}s', uri);
+    // 使用 %{private}s 避免在 release hilog 中明文泄露订阅链接与凭据参数
+    hilog.warn(DOMAIN, TAG, 'handleAppLink: %{private}s', uri);
     AppPlugin.deliverAppLink(uri);
   }
 

@@ -5,14 +5,17 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:bett_box/clash/clash.dart';
 import 'package:bett_box/common/common.dart';
 import 'package:bett_box/common/external_control.dart';
+import 'package:bett_box/common/theme.dart';
 import 'package:bett_box/enum/enum.dart';
 import 'package:bett_box/l10n/l10n.dart';
 import 'package:bett_box/manager/hotkey_manager.dart';
 import 'package:bett_box/manager/manager.dart';
 import 'package:bett_box/manager/ohos_tray_manager.dart';
+import 'package:bett_box/models/models.dart';
 import 'package:bett_box/plugins/app.dart';
 import 'package:bett_box/providers/providers.dart';
 import 'package:bett_box/state.dart';
+import 'package:bett_box/widgets/wallpaper.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_displaymode/flutter_displaymode.dart';
@@ -30,7 +33,6 @@ class Application extends ConsumerStatefulWidget {
 
 class ApplicationState extends ConsumerState<Application>
     with WidgetsBindingObserver {
-  Timer? _autoUpdateGroupTaskTimer;
   Timer? _autoUpdateProfilesTaskTimer;
 
   final _pageTransitionsTheme = const PageTransitionsTheme(
@@ -85,6 +87,7 @@ class ApplicationState extends ConsumerState<Application>
     final isLight = colorScheme.brightness == Brightness.light;
     return ThemeData(
       useMaterial3: true,
+      splashFactory: InkRipple.splashFactory,
       pageTransitionsTheme: _pageTransitionsTheme,
       scaffoldBackgroundColor: colorScheme.pageColor,
       appBarTheme: isLight ? _lightAppBarTheme : _darkAppBarTheme,
@@ -94,13 +97,8 @@ class ApplicationState extends ConsumerState<Application>
       // 都没有空格字形，不补的话空格会落到 emoji 字体（1em 宽），中英混排会出现
       // 异常大的间隔。Twemoji 仍负责 emoji。
       fontFamilyFallback: ['SpaceFix', FontFamily.twEmoji.value],
-      floatingActionButtonTheme: const FloatingActionButtonThemeData(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(20)),
-        ),
-        elevation: 3,
-        hoverElevation: 5,
-      ),
+      iconButtonTheme: tvIconButtonTheme(colorScheme),
+      floatingActionButtonTheme: tvFloatingActionButtonTheme(colorScheme),
       dialogTheme: DialogThemeData(
         backgroundColor: isLight
             ? colorScheme.surfaceContainerLowest
@@ -236,29 +234,32 @@ class ApplicationState extends ConsumerState<Application>
   bool get _isForeground {
     final lifecycleState = WidgetsBinding.instance.lifecycleState;
     return lifecycleState == null ||
-        lifecycleState == AppLifecycleState.resumed;
+        lifecycleState == AppLifecycleState.resumed ||
+        (system.isAndroid && lifecycleState == AppLifecycleState.inactive);
   }
 
   Future<void> _initApp() async {
+    unawaited(uiManager.initializeUI());
+    unawaited(ensureRustLib());
+    unawaited(JavaScriptRuntimeManager.preloadOptionsCache());
+    unawaited(preferences.flushStartupBackup());
     final currentContext = globalState.navigatorKey.currentContext;
     if (currentContext != null && currentContext != context) {
       globalState.appController = AppController(currentContext, ref);
     }
     await globalState.appController.init();
+    if (globalState.isExiting) return;
     if (!appPath.isPortable) {
       try {
         await ExternalControl.start();
       } catch (e) {
-        commonPrint.warn('ExternalControl start failed: $e');
+        commonPrint.warn('External control start failed: $e');
       }
     }
     globalState.appController.initLink();
     if (system.isAndroid) {
-      app.initShortcuts();
+      unawaited(app.initShortcuts());
     }
-    Future.delayed(const Duration(seconds: 3), () {
-      globalState.warmupCommonDialog();
-    });
   }
 
   @override
@@ -297,27 +298,15 @@ class ApplicationState extends ConsumerState<Application>
   void _syncAutoUpdateTasks() {
     final shouldRun = _isForeground && !globalState.backgroundMode.value;
     if (!shouldRun) {
-      _autoUpdateGroupTaskTimer?.cancel();
-      _autoUpdateGroupTaskTimer = null;
       if (!system.isDesktop) {
         _autoUpdateProfilesTaskTimer?.cancel();
         _autoUpdateProfilesTaskTimer = null;
       }
       return;
     }
-    if (_autoUpdateGroupTaskTimer == null) {
-      _autoUpdateGroupTask();
-    }
     if (_autoUpdateProfilesTaskTimer == null) {
       _autoUpdateProfilesTask();
     }
-  }
-
-  void _autoUpdateGroupTask() {
-    _autoUpdateGroupTaskTimer = Timer.periodic(
-      const Duration(seconds: 60),
-      (_) => globalState.appController.updateGroupsDebounce(),
-    );
   }
 
   void _autoUpdateProfilesTask() {
@@ -368,7 +357,7 @@ class ApplicationState extends ConsumerState<Application>
               if (!mounted) return;
               await system.updateDns(!ref.read(systemDnsTakeoverProvider));
             }
-            globalState.appController.updateLocalNetwork();
+            unawaited(globalState.appController.updateLocalNetwork());
             globalState.appController.addCheckIpNumDebounce();
           },
           child: child,
@@ -397,7 +386,11 @@ class ApplicationState extends ConsumerState<Application>
             final locale = ref.watch(
               appSettingProvider.select((state) => state.locale),
             );
-            final themeProps = ref.watch(themeSettingProvider);
+            final themeProps = ref.watch(
+              themeSettingProvider.select(
+                (state) => state.copyWith(wallpaper: const WallpaperProps()),
+              ),
+            );
             // 字体族选择：
             //  · 开启上游的「字体修复」→ 用内置的 HarmonyOS_Sans 资产（可解决显示异常）；
             //  · 鸿蒙上即使没开也必须**显式**给出系统字体族：flutter_ohos 的 Typography 把
@@ -417,42 +410,49 @@ class ApplicationState extends ConsumerState<Application>
               genColorSchemeProvider(Brightness.dark),
             );
 
-            return MaterialApp(
-              debugShowCheckedModeBanner: false,
-              navigatorKey: globalState.navigatorKey,
-              navigatorObservers: [routeIdleObserver],
-              localizationsDelegates: const [
-                AppLocalizations.delegate,
-                ...GlobalMaterialLocalizations.delegates,
-              ],
-              builder: (_, child) {
-                return Directionality(
-                  textDirection: TextDirection.ltr,
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: globalState.animationEnabled,
-                    builder: (_, enabled, _) {
-                      return TickerMode(
-                        enabled: enabled,
-                        child: _buildApp(
-                          AppSidebarContainer(child: _buildPlatformApp(child!)),
-                        ),
-                      );
-                    },
-                  ),
-                );
-              },
-              scrollBehavior: BaseScrollBehavior(),
-              title: appName,
-              locale:
-                  utils.getLocaleForString(locale) ?? utils.getSystemLocale(),
-              supportedLocales: AppLocalizations.delegate.supportedLocales,
-              themeMode: themeProps.themeMode,
-              theme: _themeOf(lightColorScheme, fontFamily),
-              darkTheme: _themeOf(darkColorScheme, fontFamily),
-              home: child!,
+            return AppIconScope(
+              usePhosphorIcons: themeProps.usePhosphorIcons,
+              child: MaterialApp(
+                debugShowCheckedModeBanner: false,
+                navigatorKey: globalState.navigatorKey,
+                navigatorObservers: [routeIdleObserver],
+                localizationsDelegates: const [
+                  AppLocalizations.delegate,
+                  ...GlobalMaterialLocalizations.delegates,
+                ],
+                builder: (_, child) {
+                  return Directionality(
+                    textDirection: TextDirection.ltr,
+                    child: ValueListenableBuilder<bool>(
+                      valueListenable: globalState.animationEnabled,
+                      builder: (_, enabled, _) {
+                        return TickerMode(
+                          enabled: enabled,
+                          child: _buildApp(
+                            WallpaperHost(
+                              child: AppSidebarContainer(
+                                child: _buildPlatformApp(child!),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  );
+                },
+                scrollBehavior: BaseScrollBehavior(),
+                title: appName,
+                locale:
+                    utils.getLocaleForString(locale) ?? utils.getSystemLocale(),
+                supportedLocales: AppLocalizations.delegate.supportedLocales,
+                themeMode: themeProps.themeMode,
+                theme: _themeOf(lightColorScheme, fontFamily),
+                darkTheme: _themeOf(darkColorScheme, fontFamily),
+                home: child!,
+              ),
             );
           },
-          child: const HomePage(),
+          child: const RouteSnapshot(child: HomePage()),
         ),
       ),
     );
@@ -469,7 +469,6 @@ class ApplicationState extends ConsumerState<Application>
     globalState.backgroundMode.removeListener(_syncAutoUpdateTasks);
     WidgetsBinding.instance.removeObserver(this);
     linkManager.destroy();
-    _autoUpdateGroupTaskTimer?.cancel();
     _autoUpdateProfilesTaskTimer?.cancel();
     ExternalControl.stop();
     if (system.isDesktop && !globalState.isExiting) {

@@ -2,13 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:isolate';
-import 'dart:ui';
 
 import 'package:ffi/ffi.dart';
 import 'package:bett_box/common/common.dart';
 import 'package:bett_box/enum/enum.dart';
 import 'package:bett_box/models/models.dart';
-import 'package:bett_box/plugins/service.dart';
 import 'package:bett_box/state.dart';
 
 import 'generated/clash_ffi.dart';
@@ -16,111 +14,40 @@ import 'interface.dart';
 
 class ClashLib extends ClashHandlerInterface with AndroidClashInterface {
   static ClashLib? _instance;
-  Completer<bool> _canSendCompleter = Completer();
-  SendPort? sendPort;
-  final receiverPort = ReceivePort();
+  final ClashFFI _clashFFI;
+  final _receiverPort = ReceivePort();
 
-  ClashLib._internal() {
-    _initService();
-  }
-
-  @override
-  preload() {
-    return _canSendCompleter.future;
-  }
-
-  bool _isListening = false;
-
-  Future<void> _initService() async {
-    _registerMainPort(receiverPort.sendPort);
-    if (!_isListening) {
-      _isListening = true;
-      receiverPort.listen((message) {
-        if (message is SendPort) {
-          sendPort = message;
-          if (!_canSendCompleter.isCompleted) {
-            _canSendCompleter.complete(true);
-          }
-        } else if (message is String) {
-          handleResultMessage(message);
-        }
-      });
-    }
-    final alreadyRunning = await service?.isServiceEngineRunning() ?? false;
-    if (alreadyRunning) {
-      await service?.reconnectIpc();
-    } else {
-      await service?.destroy();
-      await service?.init();
-    }
-    await _waitForIpc();
-  }
-
-  Future<void> _waitForIpc() async {
-    for (var attempt = 1; ; attempt++) {
-      if (sendPort != null && _canSendCompleter.isCompleted) return;
-      final connected = await _canSendCompleter.future.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => false,
-      );
-      if (connected && sendPort != null) return;
-      if (attempt <= 3) {
-        commonPrint.warn('ClashLib: IPC attempt $attempt failed, retrying...');
+  ClashLib._internal()
+    : _clashFFI = ClashFFI(DynamicLibrary.open('libmeta.so')) {
+    _clashFFI.initNativeApiBridge(NativeApi.initializeApiDLData);
+    _receiverPort.listen((message) {
+      if (message is String) {
+        handleResultMessage(message);
       }
-      if (_canSendCompleter.isCompleted) {
-        _canSendCompleter = Completer();
-      }
-      await service?.reconnectIpc();
+    });
+    if (!globalState.isService) {
+      _clashFFI.attachMessagePort(_receiverPort.sendPort.nativePort);
     }
   }
 
-  void _registerMainPort(SendPort sendPort) {
-    IsolateNameServer.removePortNameMapping(mainIsolate);
-    IsolateNameServer.registerPortWithName(sendPort, mainIsolate);
-  }
-
-  factory ClashLib() {
-    _instance ??= ClashLib._internal();
-    return _instance!;
-  }
+  factory ClashLib() => _instance ??= ClashLib._internal();
 
   @override
-  destroy() async {
-    await service?.destroy();
-    return true;
-  }
+  Future<bool> preload() async => true;
 
   @override
-  reStart() {
-    _initService();
-  }
+  bool destroy() => true;
 
   @override
-  Future<bool> shutdown() async {
-    await super.shutdown();
-    destroy();
-    return true;
-  }
+  void reStart() {}
 
   @override
-  sendMessage(String message) async {
-    final canSend = await _canSendCompleter.future.timeout(
-      const Duration(seconds: 5),
-      onTimeout: () => false,
-    );
-    if (!canSend || sendPort == null) {
-      commonPrint.error('ClashLib: IPC not ready after 5s');
-      throw TimeoutException('Android IPC SendPort unavailable');
-    }
+  Object? sendMessage(String message) {
+    final messageChar = message.toNativeUtf8().cast<Char>();
     try {
-      sendPort?.send(message);
-    } catch (e) {
-      commonPrint.warn('ClashLib: sendMessage failed: $e, reconnecting IPC');
-      sendPort = null;
-      _canSendCompleter = Completer();
-      await service?.reconnectIpc();
-      await _waitForIpc();
-      sendPort?.send(message);
+      _clashFFI.invokeAction(messageChar, _receiverPort.sendPort.nativePort);
+    } finally {
+      malloc.free(messageChar);
     }
     return null;
   }
@@ -136,7 +63,7 @@ class ClashLib extends ClashHandlerInterface with AndroidClashInterface {
   Future<AndroidVpnOptions?> getAndroidVpnOptions() async {
     final res = await invoke<String>(method: ActionMethod.getAndroidVpnOptions);
     if (res.isEmpty) return null;
-    return AndroidVpnOptions.fromJson(json.decode(res));
+    return AndroidVpnOptions.fromJson(json.decode(res) as Map<String, Object?>);
   }
 
   @override
@@ -180,7 +107,7 @@ class ClashLibHandler {
     final receiver = ReceivePort();
     receiver.listen((message) {
       if (!completer.isCompleted) {
-        completer.complete(message);
+        completer.complete(message as String);
         receiver.close();
       }
     });
@@ -216,9 +143,8 @@ class ClashLibHandler {
         'providers-path': providersPath ?? '',
       }),
     );
-    final result = decodeActionResult(
-      await invokeAction(json.encode(action)),
-    )?.toResult;
+    final result = decodeActionResult(await invokeAction(json.encode(action)))
+        ?.toResult;
     if (result == null) {
       throw 'Invalid core result';
     }
@@ -254,7 +180,7 @@ class ClashLibHandler {
     final vpnOptionsRaw = clashFFI.getAndroidVpnOptions();
     final vpnOptions = json.decode(vpnOptionsRaw.cast<Utf8>().toDartString());
     clashFFI.freeCString(vpnOptionsRaw);
-    return AndroidVpnOptions.fromJson(vpnOptions);
+    return AndroidVpnOptions.fromJson(vpnOptions as Map<String, Object?>);
   }
 
   Traffic getTraffic() {
@@ -262,7 +188,7 @@ class ClashLibHandler {
     final trafficString = trafficRaw.cast<Utf8>().toDartString();
     clashFFI.freeCString(trafficRaw);
     if (trafficString.isEmpty) return Traffic();
-    return Traffic.fromMap(json.decode(trafficString));
+    return Traffic.fromMap(json.decode(trafficString) as Map<String, dynamic>);
   }
 
   Traffic getTotalTraffic(bool value) {
@@ -270,7 +196,7 @@ class ClashLibHandler {
     final trafficString = trafficRaw.cast<Utf8>().toDartString();
     clashFFI.freeCString(trafficRaw);
     if (trafficString.isEmpty) return Traffic();
-    return Traffic.fromMap(json.decode(trafficString));
+    return Traffic.fromMap(json.decode(trafficString) as Map<String, dynamic>);
   }
 
   Future<bool> startListener() async {
@@ -349,44 +275,9 @@ class ClashLibHandler {
     });
   }
 
-  Future<SetupResult> quickStart(
-    InitParams initParams,
-    SetupParams setupParams,
-    CoreState state,
-  ) {
-    final completer = Completer<SetupResult>();
-    final receiver = ReceivePort();
-    receiver.listen((message) {
-      if (!completer.isCompleted) {
-        dynamic data = message;
-        try {
-          data = json.decode(message);
-        } catch (_) {}
-        completer.complete(SetupResult.fromData(data));
-        receiver.close();
-      }
-    });
-    final params = json.encode(setupParams);
-    final initValue = json.encode(initParams);
-    final stateParams = json.encode(state);
-    final initParamsChar = initValue.toNativeUtf8().cast<Char>();
-    final paramsChar = params.toNativeUtf8().cast<Char>();
-    final stateParamsChar = stateParams.toNativeUtf8().cast<Char>();
-    clashFFI.quickStart(
-      initParamsChar,
-      paramsChar,
-      stateParamsChar,
-      receiver.sendPort.nativePort,
-    );
-    malloc.free(initParamsChar);
-    malloc.free(paramsChar);
-    malloc.free(stateParamsChar);
-    return completer.future;
-  }
 }
 
-ClashLib? get clashLib =>
-    system.isAndroid && !globalState.isService ? ClashLib() : null;
+ClashLib? get clashLib => system.isAndroid ? ClashLib() : null;
 
 ClashLibHandler? get clashLibHandler =>
     system.isAndroid && globalState.isService ? ClashLibHandler() : null;

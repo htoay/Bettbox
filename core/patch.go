@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -14,9 +15,11 @@ import (
 
 	"github.com/dlclark/regexp2"
 	"github.com/metacubex/mihomo/common/orderedmap"
+	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/config"
 	LC "github.com/metacubex/mihomo/listener/config"
+	"github.com/metacubex/mihomo/log"
 )
 
 type PatchHost struct {
@@ -28,22 +31,33 @@ type PatchRules struct {
 	Rules []string `json:"rules"`
 }
 
+type PatchSharedRules struct {
+	Rules    []string `json:"rules"`
+	Fallback string   `json:"fallback"`
+}
+
 type PatchParams struct {
-	General            json.RawMessage `json:"general"`
-	GeoXUrl            json.RawMessage `json:"geox-url"`
-	Hosts              []PatchHost     `json:"hosts"`
-	Dns                json.RawMessage `json:"dns"`
-	Ntp                json.RawMessage `json:"ntp"`
-	Sniffer            json.RawMessage `json:"sniffer"`
-	Experimental       json.RawMessage `json:"experimental"`
-	Tunnels            json.RawMessage `json:"tunnels"`
-	ProvidersPath      string          `json:"providers-path"`
-	NodeExcludeFilter  string          `json:"node-exclude-filter"`
-	HealthCheckTimeout int             `json:"health-check-timeout"`
-	OverrideRules      *PatchRules     `json:"override-rules"`
-	PrependRules       []string        `json:"prepend-rules"`
-	DisabledGroups     []string        `json:"disabled-groups"`
-	SelectGlobal       bool            `json:"select-global"`
+	General            json.RawMessage   `json:"general"`
+	GeoXUrl            json.RawMessage   `json:"geox-url"`
+	Hosts              []PatchHost       `json:"hosts"`
+	OverrideDns        bool              `json:"override-dns"`
+	NodeDns            bool              `json:"node-dns"`
+	Dns                json.RawMessage   `json:"dns"`
+	Ntp                json.RawMessage   `json:"ntp"`
+	Sniffer            json.RawMessage   `json:"sniffer"`
+	Experimental       json.RawMessage   `json:"experimental"`
+	Tunnels            json.RawMessage   `json:"tunnels"`
+	ProvidersPath      string            `json:"providers-path"`
+	NodeExcludeFilter  string            `json:"node-exclude-filter"`
+	HealthCheckTimeout int               `json:"health-check-timeout"`
+	TestInterval       *int              `json:"test-interval"`
+	TestTolerance      *int              `json:"test-tolerance"`
+	OverrideRules      *PatchRules       `json:"override-rules"`
+	SharedRules        *PatchSharedRules `json:"shared-rules"`
+	PrependRules       []string          `json:"prepend-rules"`
+	DisabledGroups     []string          `json:"disabled-groups"`
+	SelectGlobal       bool              `json:"select-global"`
+	Nodes              []PatchNode       `json:"nodes"`
 }
 
 const defaultHealthCheckTimeout = 5000
@@ -60,7 +74,7 @@ var ruleSetReference = regexp.MustCompile(`(?i)\bRULE-SET,\s*([^,()\s]+)`)
 // 保持 var 以便 patch_test.go 可改写。
 var patchForAndroid = runtime.GOOS == "android" || patchAndroidLike
 
-var protectedProxyNames = []string{"DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS"}
+var protectedProxyNames = []string{"DIRECT", "REJECT", "REJECT-DROP", "COMPATIBLE", "PASS", "PASS-RULE"}
 
 var ruleActionsWithParams = map[string]bool{
 	"GEOIP": true, "IP-ASN": true, "SRC-IP-ASN": true, "IP-CIDR": true,
@@ -137,22 +151,25 @@ func applyPatch(raw *config.RawConfig, params *PatchParams) (string, error) {
 			return "", fmt.Errorf("patch experimental: %w", err)
 		}
 	}
-	patchProxyGroups(raw, params)
-
-	rules := raw.Rule
-	var overrideSlice []string
-	if params.OverrideRules != nil {
-		overrideSlice = params.OverrideRules.Rules
-	}
-	if len(params.PrependRules) > 0 || len(overrideSlice) > 0 {
-		merged := make([]string, 0, len(params.PrependRules)+len(overrideSlice)+len(rules))
-		merged = append(merged, params.PrependRules...)
-		merged = append(merged, overrideSlice...)
-		merged = append(merged, rules...)
-		rules = merged
+	hasFilteredEmpty := patchProxyGroups(raw, params)
+	patchNodes(raw, params.Nodes)
+	if hasFilteredEmpty {
+		pruneFilteredEmptyGroups(raw, params)
 	}
 
 	patchProxies(raw)
+
+	rules := raw.Rule
+	overrideSlice := resolveOverrideRules(raw, params.OverrideRules)
+	sharedSlice := resolveSharedRules(raw, params.SharedRules)
+	if len(params.PrependRules) > 0 || len(overrideSlice) > 0 || len(sharedSlice) > 0 {
+		merged := make([]string, 0, len(params.PrependRules)+len(overrideSlice)+len(sharedSlice)+len(rules))
+		merged = append(merged, params.PrependRules...)
+		merged = append(merged, overrideSlice...)
+		merged = append(merged, sharedSlice...)
+		merged = append(merged, rules...)
+		rules = merged
+	}
 
 	if len(params.DisabledGroups) > 0 {
 		disabled := make(map[string]bool, len(params.DisabledGroups)*2)
@@ -184,7 +201,7 @@ func applyPatch(raw *config.RawConfig, params *PatchParams) (string, error) {
 func patchBettboxRuleSets(raw *config.RawConfig, providersPath string) {
 	names := map[string]bool{}
 	add := func(name string) {
-		if strings.HasSuffix(name, bettboxRuleSetSuffix) {
+		if strings.HasSuffix(name, bettboxRuleSetSuffix) && !strings.Contains(name, ":") {
 			names[name] = true
 		}
 	}
@@ -195,16 +212,26 @@ func patchBettboxRuleSets(raw *config.RawConfig, providersPath string) {
 	}
 	addEntry := func(entry string) {
 		const prefix = "rule-set:"
-		entry = strings.TrimSpace(entry)
-		if len(entry) <= len(prefix) || !strings.EqualFold(entry[:len(prefix)], prefix) {
-			return
-		}
-		for _, name := range strings.Split(entry[len(prefix):], ",") {
-			add(strings.TrimSpace(name))
+		parts := strings.Split(entry, ",")
+		for i, part := range parts {
+			part = strings.TrimSpace(part)
+			if len(part) <= len(prefix) || !strings.EqualFold(part[:len(prefix)], prefix) {
+				continue
+			}
+			add(part[len(prefix):])
+			if i == 0 {
+				for _, name := range parts[1:] {
+					add(strings.TrimSpace(name))
+				}
+				return
+			}
 		}
 	}
 	for _, entry := range raw.DNS.FakeIPFilter {
 		addEntry(entry)
+		for _, match := range ruleSetReference.FindAllStringSubmatch(entry, -1) {
+			add(match[1])
+		}
 	}
 	for _, policy := range []*orderedmap.OrderedMap[string, any]{raw.DNS.NameServerPolicy, raw.DNS.ProxyServerNameserverPolicy} {
 		if policy == nil {
@@ -309,18 +336,21 @@ func loopbackAddress(address string) string {
 }
 
 func patchDns(raw *config.RawConfig, params *PatchParams, defaults *config.RawConfig) error {
-	if !raw.DNS.Enable {
+	original := raw.DNS
+	if params.OverrideDns || !original.Enable {
 		dns := defaults.DNS
 		if hasPatchValue(params.Dns) {
 			if err := yaml.Unmarshal(params.Dns, &dns); err != nil {
 				return fmt.Errorf("patch dns: %w", err)
 			}
 		}
-		ns := make([]string, len(dns.NameServer)+1)
-		copy(ns, dns.NameServer)
-		ns[len(dns.NameServer)] = "system://"
-		dns.NameServer = ns
+		if !params.OverrideDns {
+			dns.Enable = true
+		}
 		raw.DNS = dns
+		if params.OverrideDns && params.NodeDns && original.Enable && dns.Enable {
+			applyNodeDns(raw, &original)
+		}
 	}
 	raw.DNS.FallbackFilter.GeoSite = []string{}
 	raw.DNS.FallbackFilter.Domain = []string{}
@@ -423,6 +453,14 @@ func hasGroupSource(group map[string]any) bool {
 	return false
 }
 
+func includesAllProxies(group map[string]any) bool {
+	if value, ok := group["include-all"].(bool); ok && value {
+		return true
+	}
+	value, ok := group["include-all-proxies"].(bool)
+	return ok && value
+}
+
 func combineExcludeFilter(target map[string]any, filter string) {
 	if existing, ok := target["exclude-filter"].(string); ok && existing != "" {
 		target["exclude-filter"] = existing + "|" + filter
@@ -431,12 +469,13 @@ func combineExcludeFilter(target map[string]any, filter string) {
 	target["exclude-filter"] = filter
 }
 
-func patchProxyGroups(raw *config.RawConfig, params *PatchParams) {
+func patchProxyGroups(raw *config.RawConfig, params *PatchParams) bool {
+	hasFilteredEmpty := false
 	filter := params.NodeExcludeFilter
 	if raw.ProxyGroup != nil && (filter != "" || params.HealthCheckTimeout != defaultHealthCheckTimeout) {
 		var filterRegex *regexp2.Regexp
 		if filter != "" {
-			filterRegex, _ = regexp2.Compile(filter, regexp2.ECMAScript)
+			filterRegex, _ = utils.CompileRegexp(filter, regexp2.ECMAScript)
 		}
 		var protected map[string]bool
 		var excluded map[string]bool
@@ -466,7 +505,7 @@ func patchProxyGroups(raw *config.RawConfig, params *PatchParams) {
 			}
 			use, hasUse := group["use"]
 			hasUse = hasUse && use != nil
-			if filterRegex != nil && hasUse {
+			if filterRegex != nil && (hasUse || includesAllProxies(group)) {
 				combineExcludeFilter(group, filter)
 			}
 			if proxies, ok := group["proxies"].([]any); ok && filterRegex != nil {
@@ -490,13 +529,8 @@ func patchProxyGroups(raw *config.RawConfig, params *PatchParams) {
 						filtered = append(filtered, item)
 					}
 				}
-				useList, useIsList := use.([]any)
-				if len(filtered) == 0 && (!hasUse || (useIsList && len(useList) == 0)) {
-					if filtered == nil || cap(filtered) == 0 {
-						filtered = []any{"DIRECT"}
-					} else {
-						filtered = append(filtered[:0], "DIRECT")
-					}
+				if len(filtered) == 0 && !hasGroupSource(group) {
+					hasFilteredEmpty = true
 				}
 				group["proxies"] = filtered
 			}
@@ -517,6 +551,9 @@ func patchProxyGroups(raw *config.RawConfig, params *PatchParams) {
 	}
 
 	for _, group := range raw.ProxyGroup {
+		if group == nil {
+			continue
+		}
 		switch tolerance := group["tolerance"].(type) {
 		case float64:
 			group["tolerance"] = int(tolerance)
@@ -524,6 +561,170 @@ func patchProxyGroups(raw *config.RawConfig, params *PatchParams) {
 			if value, err := strconv.Atoi(strings.TrimSpace(tolerance)); err == nil {
 				group["tolerance"] = value
 			}
+		}
+		switch group["type"] {
+		case "url-test":
+			if params.TestTolerance != nil {
+				group["tolerance"] = *params.TestTolerance
+			}
+			fallthrough
+		case "fallback", "load-balance":
+			if params.TestInterval != nil {
+				group["interval"] = *params.TestInterval
+			}
+		}
+	}
+	return hasFilteredEmpty
+}
+
+func referencedGroups(raw *config.RawConfig, params *PatchParams) map[string]bool {
+	referenced := map[string]bool{}
+	addRules := func(rules []string) {
+		for _, rule := range rules {
+			parsed := parseRule(rule)
+			if parsed.hasTarget && parsed.target != "" {
+				referenced[parsed.target] = true
+			}
+		}
+	}
+	addRules(raw.Rule)
+	for _, sub := range raw.SubRules {
+		addRules(sub)
+	}
+	addRules(params.PrependRules)
+	if params.OverrideRules != nil {
+		addRules(params.OverrideRules.Rules)
+	}
+	for _, proxy := range raw.Proxy {
+		if dialer, ok := proxy["dialer-proxy"].(string); ok && dialer != "" {
+			referenced[dialer] = true
+		}
+	}
+	for _, tunnel := range raw.Tunnels {
+		if tunnel.Proxy != "" {
+			referenced[tunnel.Proxy] = true
+		}
+	}
+	for _, listener := range raw.Listeners {
+		if proxy, ok := listener["proxy"].(string); ok && proxy != "" {
+			referenced[proxy] = true
+		}
+	}
+	addName := func(value any) {
+		if name, ok := value.(string); ok && name != "" {
+			referenced[name] = true
+		}
+	}
+	for _, provider := range raw.ProxyProvider {
+		addName(provider["proxy"])
+		addName(provider["dialer-proxy"])
+		if override, ok := provider["override"].(map[string]any); ok {
+			addName(override["dialer-proxy"])
+		}
+	}
+	for _, provider := range raw.RuleProvider {
+		addName(provider["proxy"])
+	}
+	addName(raw.NTP.DialerProxy)
+	addServers := func(servers []string) {
+		for _, server := range servers {
+			if !strings.Contains(server, "://") {
+				server = "udp://" + server
+			}
+			u, err := url.Parse(server)
+			if err != nil {
+				continue
+			}
+			for _, part := range strings.Split(u.Fragment, "&") {
+				if part != "" && !strings.Contains(part, "=") {
+					referenced[part] = true
+				}
+			}
+		}
+	}
+	addPolicy := func(policy *orderedmap.OrderedMap[string, any]) {
+		if policy == nil {
+			return
+		}
+		for pair := policy.Oldest(); pair != nil; pair = pair.Next() {
+			if pair.Value == nil {
+				continue
+			}
+			if servers, err := utils.ToStringSlice(pair.Value); err == nil {
+				addServers(servers)
+			}
+		}
+	}
+	dns := &raw.DNS
+	addServers(dns.NameServer)
+	addServers(dns.Fallback)
+	addServers(dns.DefaultNameserver)
+	addServers(dns.ProxyServerNameserver)
+	addServers(dns.DirectNameServer)
+	addPolicy(dns.NameServerPolicy)
+	addPolicy(dns.ProxyServerNameserverPolicy)
+	return referenced
+}
+
+func pruneFilteredEmptyGroups(raw *config.RawConfig, params *PatchParams) {
+	referenced := referencedGroups(raw, params)
+	removed := map[string]bool{}
+	for _, group := range raw.ProxyGroup {
+		name, ok := groupName(group)
+		if !ok || referenced[name] || hasGroupSource(group) {
+			continue
+		}
+		if proxies, ok := group["proxies"].([]any); ok && len(proxies) == 0 {
+			removed[name] = true
+		}
+	}
+	if len(removed) > 0 {
+		for changed := true; changed; {
+			changed = false
+			for _, group := range raw.ProxyGroup {
+				name, ok := groupName(group)
+				if !ok || removed[name] {
+					continue
+				}
+				proxies, ok := group["proxies"].([]any)
+				if !ok || len(proxies) == 0 {
+					continue
+				}
+				firstRemoved := -1
+				for i, proxy := range proxies {
+					if value, ok := proxy.(string); ok && removed[value] {
+						firstRemoved = i
+						break
+					}
+				}
+				if firstRemoved == -1 {
+					continue
+				}
+				kept := make([]any, firstRemoved, len(proxies)-1)
+				copy(kept, proxies[:firstRemoved])
+				for _, proxy := range proxies[firstRemoved+1:] {
+					if value, ok := proxy.(string); ok && removed[value] {
+						continue
+					}
+					kept = append(kept, proxy)
+				}
+				group["proxies"] = kept
+				if len(kept) == 0 && !referenced[name] && !hasGroupSource(group) {
+					removed[name] = true
+					changed = true
+				}
+			}
+		}
+		raw.ProxyGroup = filterGroups(raw.ProxyGroup, func(name string) bool {
+			return !removed[name]
+		})
+	}
+	for _, group := range raw.ProxyGroup {
+		if group == nil || hasGroupSource(group) {
+			continue
+		}
+		if proxies, ok := group["proxies"].([]any); ok && len(proxies) == 0 {
+			group["proxies"] = []any{"DIRECT"}
 		}
 	}
 }
@@ -604,6 +805,77 @@ func selectGlobalTarget(groups []map[string]any, rules []string) string {
 		}
 	}
 	return ""
+}
+
+func ruleTargets(raw *config.RawConfig) map[string]bool {
+	targets := make(map[string]bool, len(protectedProxyNames)+len(raw.Proxy)+len(raw.ProxyGroup))
+	for _, name := range protectedProxyNames {
+		targets[name] = true
+	}
+	for _, proxy := range raw.Proxy {
+		if name, ok := proxy["name"].(string); ok {
+			targets[name] = true
+		}
+	}
+	for _, group := range raw.ProxyGroup {
+		if name, ok := group["name"].(string); ok && name != "GLOBAL" {
+			targets[name] = true
+		}
+	}
+	return targets
+}
+
+func hasRuleSource(raw *config.RawConfig, rule parsedRule) bool {
+	switch rule.action {
+	case "SUB-RULE":
+		_, ok := raw.SubRules[rule.subRule]
+		return ok
+	case "RULE-SET":
+		_, ok := raw.RuleProvider[rule.content]
+		return ok
+	default:
+		return true
+	}
+}
+
+func resolveOverrideRules(raw *config.RawConfig, override *PatchRules) []string {
+	if override == nil || len(override.Rules) == 0 {
+		return nil
+	}
+	targets := ruleTargets(raw)
+	rules := make([]string, 0, len(override.Rules))
+	for _, value := range override.Rules {
+		rule := parseRule(value)
+		if !hasRuleSource(raw, rule) || (rule.hasTarget && rule.target != "GLOBAL" && !targets[rule.target]) {
+			log.Warnln("[APP] skip invalid override rule: %s", value)
+			continue
+		}
+		rules = append(rules, value)
+	}
+	return rules
+}
+
+func resolveSharedRules(raw *config.RawConfig, shared *PatchSharedRules) []string {
+	if shared == nil || len(shared.Rules) == 0 {
+		return nil
+	}
+	targets := ruleTargets(raw)
+	rules := make([]string, 0, len(shared.Rules))
+	for _, value := range shared.Rules {
+		rule := parseRule(value)
+		if !hasRuleSource(raw, rule) {
+			continue
+		}
+		if rule.hasTarget && !targets[rule.target] {
+			if !targets[shared.Fallback] {
+				continue
+			}
+			rule.target = shared.Fallback
+			value = rule.String()
+		}
+		rules = append(rules, value)
+	}
+	return rules
 }
 
 type parsedRule struct {

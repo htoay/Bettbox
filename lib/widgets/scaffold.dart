@@ -1,24 +1,30 @@
 import 'package:bett_box/common/common.dart';
 import 'package:bett_box/enum/enum.dart';
+
 import 'dart:async';
 
 import 'package:bett_box/models/models.dart';
 import 'package:bett_box/providers/app.dart';
+import 'package:bett_box/providers/config.dart';
 import 'package:bett_box/widgets/fade_box.dart';
 import 'package:bett_box/widgets/pop_scope.dart';
+import 'package:bett_box/widgets/wallpaper.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'action_group.dart';
 import 'chip.dart';
 import 'text.dart';
+import 'tv_text_field.dart';
 
 typedef OnKeywordsUpdateCallback = void Function(List<String> keywords);
 
-typedef AppBarSearchStateBuilder =
-    AppBarSearchState? Function(AppBarSearchState? state);
+typedef AppBarSearchStateBuilder = AppBarSearchState? Function(
+  AppBarSearchState? state,
+);
 
 class CommonScaffold extends StatefulWidget {
   final AppBar? appBar;
@@ -133,6 +139,7 @@ class CommonScaffoldState extends State<CommonScaffold> {
       );
     }
     if (oldWidget.searchState != widget.searchState) {
+      _textController.clear();
       _appBarState.value = _appBarState.value.copyWith(
         searchState: widget.searchState,
       );
@@ -190,14 +197,14 @@ class CommonScaffoldState extends State<CommonScaffold> {
     if (_isEdit) {
       return IconButton(
         onPressed: _appBarState.value.editState?.onExit,
-        icon: const Icon(Icons.close),
+        icon: Icon(context.resolveIcon(Icons.close)),
         tooltip: appLocalizations.cancel,
       );
     }
     if (_isSearch) {
       return IconButton(
         onPressed: _handleExitSearching,
-        icon: const Icon(Icons.arrow_back),
+        icon: Icon(context.resolveIcon(Icons.arrow_back)),
         tooltip: appLocalizations.back,
       );
     }
@@ -206,16 +213,21 @@ class CommonScaffoldState extends State<CommonScaffold> {
 
   Widget _buildTitle(AppBarSearchState? startState) {
     return _isSearch
-        ? TextField(
+        ? TvTextField(
             focusNode: _searchFocusNode,
-            controller: _textController,
-            style: context.textTheme.titleLarge,
-            onChanged: (value) {
-              if (startState != null) {
-                startState.onSearch(value);
-              }
-            },
-            decoration: InputDecoration(hintText: appLocalizations.search),
+            builder: (tv) => TextField(
+              focusNode: tv.focusNode,
+              readOnly: tv.readOnly,
+              showCursor: tv.showCursor,
+              controller: _textController,
+              style: context.textTheme.titleLarge,
+              onChanged: (value) {
+                if (startState != null) {
+                  startState.onSearch(value);
+                }
+              },
+              decoration: InputDecoration(hintText: appLocalizations.search),
+            ),
           )
         : !_isEdit && widget.titleWidget != null
         ? widget.titleWidget!
@@ -228,28 +240,40 @@ class CommonScaffoldState extends State<CommonScaffold> {
           );
   }
 
-  List<Widget> _buildActions(bool hasSearch, List<Widget> actions) {
+  List<Widget> _buildActions(
+    bool hasSearch,
+    List<Widget> actions,
+    ActionStyle style,
+  ) {
+    return genStyledActions(
+      context,
+      _buildActionItems(hasSearch, actions),
+      style,
+    );
+  }
+
+  List<Widget> _buildActionItems(bool hasSearch, List<Widget> actions) {
     if (_isSearch) {
-      return genActions([
+      return [
         IconButton(
           onPressed: _handleClear,
-          icon: const Icon(Icons.close),
+          icon: Icon(context.resolveIcon(Icons.close)),
           tooltip: appLocalizations.clear,
         ),
-      ]);
+      ];
     }
-    return genActions([
+    return [
       if (hasSearch)
         IconButton(
           onPressed: () {
             _updateSearchState((state) => state?.copyWith(query: ''));
             unawaited(_searchFocusNode.requestFocusWhenIdle());
           },
-          icon: const Icon(Icons.search),
+          icon: Icon(context.resolveIcon(Icons.search)),
           tooltip: appLocalizations.search,
         ),
       ...actions,
-    ]);
+    ];
   }
 
   Widget _buildAppBarWrap(Widget child) {
@@ -284,7 +308,7 @@ class CommonScaffoldState extends State<CommonScaffold> {
     );
   }
 
-  PreferredSizeWidget _buildAppBar() {
+  PreferredSizeWidget _buildAppBar(ActionStyle actionStyle) {
     return PreferredSize(
       preferredSize: const Size.fromHeight(kToolbarHeight),
       child: Stack(
@@ -297,7 +321,14 @@ class CommonScaffoldState extends State<CommonScaffold> {
                   return _buildAppBarWrap(
                     AppBar(
                       centerTitle: widget.centerTitle ?? false,
-                      leading: _buildLeading(),
+                      titleTextStyle: _isSearch
+                          ? null
+                          : pageTitleStyle(context),
+                      leading: genStyledLeading(
+                        context,
+                        _buildLeading(),
+                        actionStyle,
+                      ),
                       flexibleSpace: widget.onAppBarDoubleTap != null
                           ? GestureDetector(
                               behavior: HitTestBehavior.opaque,
@@ -310,6 +341,7 @@ class CommonScaffoldState extends State<CommonScaffold> {
                         state.actions.isNotEmpty
                             ? state.actions
                             : widget.actions ?? [],
+                        actionStyle,
                       ),
                     ),
                   );
@@ -381,16 +413,19 @@ class CommonScaffoldState extends State<CommonScaffold> {
     return DesktopBackShortcutWrapper(
       child: Consumer(
         builder: (context, ref, _) {
-          final isMobileView = ref.watch(isMobileViewProvider);
+          final isSolid =
+              ref.watch(isMobileViewProvider) &&
+              WallpaperScope.opacityOf(context) == null;
+          final actionStyle = ref.watch(
+            themeSettingProvider.select((state) => state.actionStyle),
+          );
           return Scaffold(
-            appBar: _buildAppBar(),
+            appBar: _buildAppBar(actionStyle),
             body: body,
             resizeToAvoidBottomInset: true,
             backgroundColor:
                 widget.backgroundColor ??
-                (isMobileView
-                    ? context.colorScheme.pageColor
-                    : Colors.transparent),
+                (isSolid ? context.colorScheme.pageColor : Colors.transparent),
             floatingActionButton:
                 widget.floatingActionButton ??
                 ValueListenableBuilder<Widget?>(
@@ -468,7 +503,8 @@ class _ScrollEdgeFadeState extends ConsumerState<_ScrollEdgeFade> {
   Widget build(BuildContext context) {
     final color =
         widget.backgroundColor ??
-        (ref.watch(isMobileViewProvider)
+        (ref.watch(isMobileViewProvider) &&
+                WallpaperScope.opacityOf(context) == null
             ? context.colorScheme.pageColor
             : null);
     final opaque = color != null && color.a == 1;
@@ -539,6 +575,35 @@ class _ScrollEdgeScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(_ScrollEdgeScope oldWidget) => false;
+}
+
+class ScrollEdgeSource extends StatelessWidget {
+  final Widget child;
+
+  const ScrollEdgeSource({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context
+        .getInheritedWidgetOfExactType<_ScrollEdgeScope>()
+        ?.state;
+    if (state == null) return child;
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: (notification) => state._handleScroll(
+        notification.metrics,
+        notification.depth,
+        notification.context,
+      ),
+      child: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (notification) => state._handleScroll(
+          notification.metrics,
+          notification.depth,
+          notification.context,
+        ),
+        child: child,
+      ),
+    );
+  }
 }
 
 class ScrollEdgeRise extends StatefulWidget {
@@ -682,11 +747,86 @@ class _RenderEdgeMask extends RenderProxyBox {
   }
 }
 
-List<Widget> genActions(List<Widget> actions, {double? space}) {
+Widget _resolveAction(BuildContext context, Widget action) {
+  final enabled = AppIconScope.of(context);
+  if (action is IconButton) {
+    final icon = action.icon;
+    final selectedIcon = action.selectedIcon;
+    final resolvedIcon = resolveIconWidget(icon, enabled: enabled);
+    if (!identical(icon, resolvedIcon) && resolvedIcon != null) {
+      return IconButton(
+        key: action.key,
+        iconSize: action.iconSize,
+        visualDensity: action.visualDensity,
+        padding: action.padding,
+        alignment: action.alignment,
+        splashRadius: action.splashRadius,
+        color: action.color,
+        focusColor: action.focusColor,
+        hoverColor: action.hoverColor,
+        highlightColor: action.highlightColor,
+        splashColor: action.splashColor,
+        disabledColor: action.disabledColor,
+        onPressed: action.onPressed,
+        mouseCursor: action.mouseCursor,
+        focusNode: action.focusNode,
+        autofocus: action.autofocus,
+        tooltip: action.tooltip,
+        enableFeedback: action.enableFeedback,
+        constraints: action.constraints,
+        style: action.style,
+        isSelected: action.isSelected,
+        selectedIcon: selectedIcon == null
+            ? null
+            : resolveIconWidget(selectedIcon, enabled: enabled),
+        icon: resolvedIcon,
+      );
+    }
+  }
+  return resolveIconWidget(action, enabled: enabled) ?? action;
+}
+
+List<Widget> genActions(
+  BuildContext context,
+  List<Widget> actions, {
+  double? space,
+}) {
   return <Widget>[
-    ...actions.separated(SizedBox(width: space ?? 4)),
-    SizedBox(width: 8),
+    ...actions
+        .map((action) => _resolveAction(context, action))
+        .separated(SizedBox(width: space ?? 4)),
+    const SizedBox(width: 8),
   ];
+}
+
+List<Widget> genStyledActions(
+  BuildContext context,
+  List<Widget> actions,
+  ActionStyle style,
+) {
+  if (style == ActionStyle.plain) return genActions(context, actions);
+  return groupActions([
+    for (final action in actions) _resolveAction(context, action),
+  ], style);
+}
+
+TextStyle? pageTitleStyle(BuildContext context) =>
+    context.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w500);
+
+Widget? genStyledLeading(
+  BuildContext context,
+  Widget? leading,
+  ActionStyle style,
+) {
+  if (style == ActionStyle.plain) return leading;
+  if (leading != null) return circleAction(leading);
+  final route = ModalRoute.of(context);
+  if (!(route?.impliesAppBarDismissal ?? false)) return null;
+  return circleAction(
+    route is PageRoute && route.fullscreenDialog
+        ? const CloseButton()
+        : const BackButton(),
+  );
 }
 
 class DesktopBackShortcutWrapper extends StatelessWidget {

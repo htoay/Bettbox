@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:bett_box/clash/clash.dart';
@@ -166,7 +167,7 @@ String iperfReport(IperfState state) {
 
 enum _IperfMode { server, client }
 
-class IperfPage extends ConsumerStatefulWidget {
+class IperfPage extends ConsumerStatefulWidget with WallpaperToolsTarget {
   const IperfPage({super.key});
 
   @override
@@ -178,7 +179,7 @@ class _IperfPageState extends ConsumerState<IperfPage>
   static _IperfMode? _lastMode;
 
   @override
-  String get historyKey => 'iperf';
+  ToolHistoryKey get historyKey => ToolHistoryKey.iperf;
 
   late _IperfMode _mode =
       _lastMode ??
@@ -287,7 +288,7 @@ class _IperfPageState extends ConsumerState<IperfPage>
     if (!mounted || value == null) return;
     final target = parseIperfLink(value);
     if (target == null) {
-      context.showNotifier(appLocalizations.iperfScanInvalid);
+      unawaited(context.showNotifier(appLocalizations.iperfScanInvalid));
       return;
     }
     setState(() => _applyTarget(target));
@@ -308,10 +309,12 @@ class _IperfPageState extends ConsumerState<IperfPage>
     } else {
       final address = parseIperfAddress(text);
       if (address == null) {
-        context.showNotifier(
-          text.isEmpty
-              ? appLocalizations.iperfAddressRequired
-              : appLocalizations.ipLookupInvalid,
+        unawaited(
+          context.showNotifier(
+            text.isEmpty
+                ? appLocalizations.iperfAddressRequired
+                : appLocalizations.ipLookupInvalid,
+          ),
         );
         return;
       }
@@ -399,7 +402,7 @@ class _IperfPageState extends ConsumerState<IperfPage>
     final addresses = await utils.getLanAddresses();
     final name = await system.deviceName;
     if (!mounted) {
-      if (info.error.isEmpty) clashCore.stopIperfServer();
+      if (info.error.isEmpty) unawaited(clashCore.stopIperfServer());
       return;
     }
     if (info.error.isNotEmpty) {
@@ -409,7 +412,7 @@ class _IperfPageState extends ConsumerState<IperfPage>
       });
       return;
     }
-    globalState.appController.holdWakelock(true);
+    unawaited(globalState.appController.holdWakelock(true));
     setState(() {
       _serverBusy = false;
       _server = info;
@@ -427,7 +430,7 @@ class _IperfPageState extends ConsumerState<IperfPage>
     try {
       await clashCore.stopIperfServer();
     } catch (_) {}
-    globalState.appController.holdWakelock(false);
+    unawaited(globalState.appController.holdWakelock(false));
     if (!mounted) return;
     setState(() {
       _serverBusy = false;
@@ -454,7 +457,7 @@ class _IperfPageState extends ConsumerState<IperfPage>
           IconButton(
             tooltip: appLocalizations.natCopyResult,
             onPressed: () => _copy(iperfReport(report)),
-            icon: const Icon(Icons.copy_rounded),
+            icon: const AppIcon(Icons.copy_rounded),
           ),
       ],
       body: ToolPageBody(
@@ -463,15 +466,20 @@ class _IperfPageState extends ConsumerState<IperfPage>
           child: isServer ? _buildServerButton() : _buildClientButton(),
         ),
         children: [
-          ToolSegmented<_IperfMode>(
-            values: _IperfMode.values,
-            value: _mode,
+          SegmentButtonGroup<_IperfMode>(
+            options: [
+              for (final mode in _IperfMode.values)
+                SegmentOption(
+                  value: mode,
+                  label: switch (mode) {
+                    _IperfMode.server => appLocalizations.iperfServer,
+                    _IperfMode.client => appLocalizations.iperfClient,
+                  },
+                ),
+            ],
+            selected: _mode,
             enabled: !_testing,
-            labelOf: (mode) => switch (mode) {
-              _IperfMode.server => appLocalizations.iperfServer,
-              _IperfMode.client => appLocalizations.iperfClient,
-            },
-            onChanged: (mode) => setState(() {
+            onSelected: (mode) => setState(() {
               _mode = mode;
               _lastMode = mode;
             }),
@@ -662,20 +670,21 @@ class _AddressField extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
       child: Row(
         children: [
-          Icon(
+          AppIcon(
             Icons.dns_rounded,
             size: 20,
             color: colorScheme.onSurfaceVariant,
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: ToolTvField(
-              controller: controller,
-              child: TextField(
+            child: TvTextField(
+              builder: (tv) => TextField(
+                focusNode: tv.focusNode,
+                readOnly: tv.readOnly,
+                showCursor: tv.showCursor,
                 controller: controller,
                 enabled: enabled,
                 autocorrect: false,
-                enableSuggestions: false,
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.go,
                 onSubmitted: (_) => onSubmitted(),
@@ -697,14 +706,14 @@ class _AddressField extends StatelessWidget {
                 ? const SizedBox.shrink()
                 : IconButton(
                     onPressed: controller.clear,
-                    icon: const Icon(Icons.close_rounded, size: 18),
+                    icon: const AppIcon(Icons.close_rounded, size: 18),
                   ),
           ),
           if (onScan case final onScan?)
             IconButton.filledTonal(
               tooltip: appLocalizations.iperfScan,
               onPressed: onScan,
-              icon: const Icon(Icons.qr_code_scanner_rounded),
+              icon: const AppIcon(Icons.qr_code_scanner_rounded),
             ),
         ],
       ),
@@ -729,7 +738,7 @@ class _ScannedChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.qr_code_2_rounded, size: 15, color: primary),
+          AppIcon(Icons.qr_code_2_rounded, size: 15, color: primary),
           const SizedBox(width: 6),
           Flexible(
             child: Text(
@@ -930,7 +939,7 @@ class _ServerCard extends StatelessWidget {
                           color: color,
                         ),
                       )
-                    : Icon(
+                    : AppIcon(
                         running
                             ? Icons.podcasts_rounded
                             : Icons.power_settings_new_rounded,
@@ -964,7 +973,7 @@ class _ServerCard extends StatelessWidget {
               if (onEditPort case final onEditPort?)
                 TextButton.icon(
                   onPressed: onEditPort,
-                  icon: const Icon(Icons.tune_rounded, size: 16),
+                  icon: const AppIcon(Icons.tune_rounded, size: 16),
                   label: Text('${appLocalizations.iperfPort} $port'),
                 ),
             ],
@@ -1122,7 +1131,7 @@ class _CopyGroup extends StatelessWidget {
                       ),
                     ),
                   ),
-                  Icon(
+                  AppIcon(
                     Icons.copy_rounded,
                     size: 15,
                     color: colorScheme.onSurfaceVariant,
@@ -1195,7 +1204,7 @@ class _LiveCard extends StatelessWidget {
                           color: color,
                         ),
                       )
-                    : Icon(
+                    : AppIcon(
                         hasError
                             ? Icons.error_outline_rounded
                             : state == null
@@ -1261,24 +1270,16 @@ class _LiveCard extends StatelessWidget {
             ],
             if (showChart) ...[
               const SizedBox(height: 14),
-              ThroughputChart(download: download, upload: upload, height: 120),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  if (state.hasDownload)
-                    ChartLegend(
-                      color: colorScheme.primary,
-                      label: iperfFlowLabel(state.role, upload: false),
-                    ),
-                  if (state.hasDownload && state.hasUpload)
-                    const SizedBox(width: 12),
-                  if (state.hasUpload)
-                    ChartLegend(
-                      color: colorScheme.tertiary,
-                      label: iperfFlowLabel(state.role, upload: true),
-                    ),
-                ],
+              ThroughputChart(
+                download: download,
+                upload: upload,
+                downloadLabel: iperfFlowLabel(state.role, upload: false),
+                uploadLabel: iperfFlowLabel(state.role, upload: true),
+                showDownload: state.hasDownload,
+                showUpload: state.hasUpload,
+                downloadActive: active && state.hasDownload,
+                uploadActive: active && state.hasUpload,
+                laneHeight: state.hasDownload && state.hasUpload ? 62 : 96,
               ),
             ],
           ],
@@ -1344,7 +1345,7 @@ class _SpeedValue extends StatelessWidget {
       children: [
         Row(
           children: [
-            Icon(icon, size: 15, color: color),
+            AppIcon(icon, size: 15, color: color),
             const SizedBox(width: 4),
             Text(
               label,

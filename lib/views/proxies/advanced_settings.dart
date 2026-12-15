@@ -7,7 +7,8 @@ import 'package:bett_box/widgets/widgets.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-class ProxiesAdvancedSettings extends ConsumerWidget {
+class ProxiesAdvancedSettings extends ConsumerWidget
+    with WallpaperProxiesTarget {
   const ProxiesAdvancedSettings({super.key});
 
   @override
@@ -20,6 +21,8 @@ class ProxiesAdvancedSettings extends ConsumerWidget {
             const _NodeExclusionWithInverseItem(),
             const _ConcurrencyLimitItem(),
             const _HealthCheckTimeoutItem(),
+            const _TestIntervalItem(),
+            const _TestToleranceItem(),
             const _DelayAnimationItem(),
             const _IconConfigItem(),
           ],
@@ -53,7 +56,7 @@ class _NodeExclusionWithInverseItem extends ConsumerWidget {
     final nodeExcludeFilter = ref.watch(nodeExcludeFilterProvider);
 
     return ListItem(
-      leading: const Icon(Icons.filter_alt_outlined),
+      leading: const AppIcon(Icons.filter_alt_outlined),
       title: Text(appLocalizations.nodeExclusion),
       subtitle: Text(appLocalizations.nodeExclusionDesc),
       onTap: () async {
@@ -139,16 +142,21 @@ class _NodeExclusionDialogState extends ConsumerState<_NodeExclusionDialog>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              TextFormField(
+              TvTextField(
                 focusNode: autofocusNode,
-                controller: _controller,
-                decoration: InputDecoration(
-                  border: const OutlineInputBorder(),
-                  labelText: appLocalizations.nodeExclusion,
-                  hintText: appLocalizations.nodeExclusionPlaceholder,
+                builder: (tv) => TextFormField(
+                  focusNode: tv.focusNode,
+                  readOnly: tv.readOnly,
+                  showCursor: tv.showCursor,
+                  controller: _controller,
+                  decoration: InputDecoration(
+                    border: const OutlineInputBorder(),
+                    labelText: appLocalizations.nodeExclusion,
+                    hintText: appLocalizations.nodeExclusionPlaceholder,
+                  ),
+                  validator: widget.validator,
+                  onFieldSubmitted: (_) => _handleSubmit(),
                 ),
-                validator: widget.validator,
-                onFieldSubmitted: (_) => _handleSubmit(),
               ),
             ],
           ),
@@ -161,7 +169,7 @@ class _NodeExclusionDialogState extends ConsumerState<_NodeExclusionDialog>
 class _ConcurrencyLimitItem extends ConsumerWidget {
   const _ConcurrencyLimitItem();
 
-  static const _options = [2, 8, 16, 32, maxDelayTestConcurrency];
+  static const _options = [4, 8, 16, 32, 64, maxDelayTestConcurrency];
 
   String _getDisplayText(int value, BuildContext context) {
     if (value == maxDelayTestConcurrency) {
@@ -177,7 +185,7 @@ class _ConcurrencyLimitItem extends ConsumerWidget {
     );
 
     return ListItem<int>.options(
-      leading: const Icon(Icons.speed),
+      leading: const AppIcon(Icons.speed),
       title: Text(appLocalizations.concurrencyLimit),
       subtitle: Text(appLocalizations.concurrencyLimitDesc),
       delegate: OptionsDelegate(
@@ -213,7 +221,7 @@ class _HealthCheckTimeoutItem extends ConsumerWidget {
     final timeout = ref.watch(healthCheckTimeoutProvider);
 
     return ListItem<int>.options(
-      leading: const Icon(Icons.timer_outlined),
+      leading: const AppIcon(Icons.timer_outlined),
       title: Text(appLocalizations.healthCheckTimeout),
       subtitle: Text(appLocalizations.healthCheckTimeoutDesc),
       delegate: OptionsDelegate(
@@ -234,6 +242,151 @@ class _HealthCheckTimeoutItem extends ConsumerWidget {
   }
 }
 
+class _TestIntervalItem extends ConsumerWidget {
+  const _TestIntervalItem();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return _GroupTestItem(
+      icon: Icons.update,
+      title: appLocalizations.testInterval,
+      subtitle: appLocalizations.testIntervalDesc,
+      value: ref.watch(testIntervalProvider),
+      presets: const [180, 300, 600],
+      min: 1,
+      max: 60,
+      unit: 60,
+      suffixText: appLocalizations.minutes(60),
+      textBuilder: (value) =>
+          '${value ~/ 60} ${appLocalizations.minutes(value ~/ 60)}',
+      onChanged: (value) =>
+          ref.read(testIntervalProvider.notifier).value = value,
+    );
+  }
+}
+
+class _TestToleranceItem extends ConsumerWidget {
+  const _TestToleranceItem();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    return _GroupTestItem(
+      icon: Icons.compare_arrows,
+      title: appLocalizations.testTolerance,
+      subtitle: appLocalizations.testToleranceDesc,
+      value: ref.watch(testToleranceProvider),
+      presets: const [30, 50, 100],
+      min: 0,
+      max: 1000,
+      suffixText: 'ms',
+      textBuilder: (value) => '${value}ms',
+      onChanged: (value) =>
+          ref.read(testToleranceProvider.notifier).value = value,
+    );
+  }
+}
+
+class _GroupTestItem extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final int? value;
+  final List<int> presets;
+  final int min;
+  final int max;
+  final int unit;
+  final String suffixText;
+  final String Function(int value) textBuilder;
+  final void Function(int? value) onChanged;
+
+  const _GroupTestItem({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.presets,
+    required this.min,
+    required this.max,
+    this.unit = 1,
+    required this.suffixText,
+    required this.textBuilder,
+    required this.onChanged,
+  });
+
+  static const _defaultOption = -1;
+  static const _customOption = -2;
+
+  void _apply(int? next) {
+    if (next == value) return;
+    onChanged(next);
+    globalState.appController.applyProfileDebounce();
+  }
+
+  Future<void> _inputCustom(BuildContext context) async {
+    final input = await globalState.showCommonDialog<String>(
+      child: InputDialog(
+        title: title,
+        value: switch (value) {
+          final value? => '${value ~/ unit}',
+          null => '',
+        },
+        suffixText: suffixText,
+        hintText: '$min-$max',
+        keyboardType: TextInputType.number,
+        validator: (text) {
+          final number = int.tryParse(text?.trim() ?? '');
+          if (number == null || number < min || number > max) {
+            return appLocalizations.numberRangeInvalid(min, max);
+          }
+          return null;
+        },
+      ),
+    );
+    final number = int.tryParse(input?.trim() ?? '');
+    if (number == null || !context.mounted) return;
+    _apply(number * unit);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final current = value;
+    final selected = current == null
+        ? _defaultOption
+        : presets.contains(current)
+        ? current
+        : _customOption;
+    return ListItem<int>.options(
+      leading: AppIcon(icon),
+      title: Text(title),
+      subtitle: Text(subtitle),
+      delegate: OptionsDelegate(
+        title: title,
+        options: [_defaultOption, ...presets, _customOption],
+        value: selected,
+        textBuilder: (option) => switch (option) {
+          _defaultOption => appLocalizations.defaultText,
+          _customOption when current != null && selected == _customOption =>
+            '${appLocalizations.custom} (${textBuilder(current)})',
+          _customOption => '${appLocalizations.custom}...',
+          _ => textBuilder(option),
+        },
+        onChanged: (option) async {
+          switch (option) {
+            case null:
+              return;
+            case _defaultOption:
+              _apply(null);
+            case _customOption:
+              await _inputCustom(context);
+            default:
+              _apply(option);
+          }
+        },
+      ),
+    );
+  }
+}
+
 class _DelayAnimationItem extends ConsumerWidget {
   const _DelayAnimationItem();
 
@@ -246,7 +399,7 @@ class _DelayAnimationItem extends ConsumerWidget {
     );
 
     return ListItem(
-      leading: const Icon(Icons.animation),
+      leading: const AppIcon(Icons.animation),
       title: Text(appLocalizations.delayAnimation),
       subtitle: Text(appLocalizations.delayAnimationDesc),
       onTap: () async {
@@ -290,8 +443,9 @@ class _IconConfigItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListItem(
-      leading: const Icon(Icons.style_outlined),
+      leading: const AppIcon(Icons.style_outlined),
       title: Text(appLocalizations.iconConfiguration),
+      disableSplash: true,
       subtitle: Text(appLocalizations.iconConfigurationDesc),
       onTap: () {
         showExtend(
@@ -305,12 +459,12 @@ class _IconConfigItem extends StatelessWidget {
                 IconButton(
                   onPressed: () => showIconSets(context),
                   tooltip: appLocalizations.iconSets,
-                  icon: const Icon(Icons.collections_outlined),
+                  icon: const AppIcon(Icons.collections_outlined),
                 ),
                 IconButton(
                   onPressed: _handleResetIconCache,
                   tooltip: appLocalizations.resetIconCache,
-                  icon: const Icon(Icons.cleaning_services_outlined),
+                  icon: const AppIcon(Icons.cleaning_services_outlined),
                 ),
               ],
             );
@@ -321,7 +475,7 @@ class _IconConfigItem extends StatelessWidget {
   }
 }
 
-class _IconConfigView extends ConsumerWidget {
+class _IconConfigView extends ConsumerWidget with WallpaperProxiesTarget {
   const _IconConfigView();
 
   @override
@@ -435,7 +589,7 @@ class _IconRuleSheetState extends State<_IconRuleSheet>
           IconButton(
             tooltip: appLocalizations.confirm,
             onPressed: valid ? _handleConfirm : null,
-            icon: const Icon(Icons.check),
+            icon: const AppIcon(Icons.check),
           ),
         ],
         body: Column(
@@ -454,7 +608,7 @@ class _IconRuleSheetState extends State<_IconRuleSheet>
                       borderRadius: BorderRadius.circular(16),
                     ),
                     child: _icon.isEmpty
-                        ? Icon(
+                        ? AppIcon(
                             Icons.image_outlined,
                             color: colorScheme.onSurfaceVariant,
                           )
@@ -466,15 +620,20 @@ class _IconRuleSheetState extends State<_IconRuleSheet>
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: TextField(
+                    child: TvTextField(
                       focusNode: autofocusNode,
-                      controller: _controller,
-                      onChanged: (_) => setState(() {}),
-                      decoration: InputDecoration(
-                        border: const OutlineInputBorder(),
-                        labelText: appLocalizations.regExp,
-                        hintText: 'YouTube|Netflix',
-                        errorText: error,
+                      builder: (tv) => TextField(
+                        focusNode: tv.focusNode,
+                        readOnly: tv.readOnly,
+                        showCursor: tv.showCursor,
+                        controller: _controller,
+                        onChanged: (_) => setState(() {}),
+                        decoration: InputDecoration(
+                          border: const OutlineInputBorder(),
+                          labelText: appLocalizations.regExp,
+                          hintText: 'YouTube|Netflix',
+                          errorText: error,
+                        ),
                       ),
                     ),
                   ),

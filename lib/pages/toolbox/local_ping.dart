@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:bett_box/clash/clash.dart';
@@ -98,7 +99,7 @@ String localPingReport(LocalPingState state, List<LocalPingReply> replies) {
   return lines.join('\n');
 }
 
-class LocalPingPage extends ConsumerStatefulWidget {
+class LocalPingPage extends ConsumerStatefulWidget with WallpaperToolsTarget {
   const LocalPingPage({super.key});
 
   @override
@@ -108,7 +109,7 @@ class LocalPingPage extends ConsumerStatefulWidget {
 class _LocalPingPageState extends ConsumerState<LocalPingPage>
     with AppMessageListener, ToolHistoryMixin<LocalPingPage> {
   @override
-  String get historyKey => 'localPing';
+  ToolHistoryKey get historyKey => ToolHistoryKey.localPing;
 
   final _target = TextEditingController();
   LocalPingState? _state;
@@ -212,7 +213,7 @@ class _LocalPingPageState extends ConsumerState<LocalPingPage>
     if (_running) return;
     final target = _target.text.trim();
     if (target.isEmpty || target.contains(' ')) {
-      context.showNotifier(appLocalizations.ipLookupInvalid);
+      unawaited(context.showNotifier(appLocalizations.ipLookupInvalid));
       return;
     }
     FocusScope.of(context).unfocus();
@@ -233,14 +234,14 @@ class _LocalPingPageState extends ConsumerState<LocalPingPage>
         interval: options.interval,
       );
     });
-    globalState.appController.holdWakelock(true);
+    unawaited(globalState.appController.holdWakelock(true));
     LocalPingState? result;
     try {
       result = await clashCore.startLocalPing(target: target, options: options);
     } catch (_) {
       result = null;
     }
-    globalState.appController.holdWakelock(false);
+    unawaited(globalState.appController.holdWakelock(false));
     if (!mounted) return;
     final finished =
         result ??
@@ -269,7 +270,7 @@ class _LocalPingPageState extends ConsumerState<LocalPingPage>
   Future<void> _copy(String text) async {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
-    context.showNotifier(appLocalizations.copySuccess);
+    unawaited(context.showNotifier(appLocalizations.copySuccess));
   }
 
   @override
@@ -287,7 +288,7 @@ class _LocalPingPageState extends ConsumerState<LocalPingPage>
           IconButton(
             tooltip: appLocalizations.natCopyResult,
             onPressed: () => _copy(localPingReport(state, _replies)),
-            icon: const Icon(Icons.copy_rounded),
+            icon: const AppIcon(Icons.copy_rounded),
           ),
       ],
       body: ToolPageBody(
@@ -308,16 +309,18 @@ class _LocalPingPageState extends ConsumerState<LocalPingPage>
                 ),
         ),
         children: [
-          ToolSegmented<LocalPingProtocol>(
-            values: LocalPingProtocol.values,
-            value: options.protocol,
+          SegmentButtonGroup<LocalPingProtocol>(
+            options: [
+              for (final value in LocalPingProtocol.values)
+                SegmentOption(value: value, label: value.name.toUpperCase()),
+            ],
+            selected: options.protocol,
             enabled: !_running,
-            labelOf: (value) => value.name.toUpperCase(),
-            onChanged: (value) =>
+            onSelected: (value) =>
                 _updateOptions((options) => options.copyWith(protocol: value)),
           ),
           const SizedBox(height: 12),
-          _TargetField(
+          LocalPingTargetField(
             controller: _target,
             enabled: !_running,
             port: options.protocol == LocalPingProtocol.icmp
@@ -369,18 +372,19 @@ class _LocalPingPageState extends ConsumerState<LocalPingPage>
   }
 }
 
-class _TargetField extends StatelessWidget {
+class LocalPingTargetField extends StatelessWidget {
   final TextEditingController controller;
   final bool enabled;
   final int? port;
-  final VoidCallback onEditPort;
+  final VoidCallback? onEditPort;
   final VoidCallback onSubmitted;
 
-  const _TargetField({
+  const LocalPingTargetField({
+    super.key,
     required this.controller,
     required this.enabled,
     required this.port,
-    required this.onEditPort,
+    this.onEditPort,
     required this.onSubmitted,
   });
 
@@ -392,20 +396,21 @@ class _TargetField extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 4, 6, 4),
       child: Row(
         children: [
-          Icon(
+          AppIcon(
             Icons.my_location_rounded,
             size: 20,
             color: colorScheme.onSurfaceVariant,
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: ToolTvField(
-              controller: controller,
-              child: TextField(
+            child: TvTextField(
+              builder: (tv) => TextField(
+                focusNode: tv.focusNode,
+                readOnly: tv.readOnly,
+                showCursor: tv.showCursor,
                 controller: controller,
                 enabled: enabled,
                 autocorrect: false,
-                enableSuggestions: false,
                 keyboardType: TextInputType.url,
                 textInputAction: TextInputAction.go,
                 onSubmitted: (_) => onSubmitted(),
@@ -427,7 +432,7 @@ class _TargetField extends StatelessWidget {
                 ? const SizedBox.shrink()
                 : IconButton(
                     onPressed: controller.clear,
-                    icon: const Icon(Icons.close_rounded, size: 18),
+                    icon: const AppIcon(Icons.close_rounded, size: 18),
                   ),
           ),
           if (port != null)
@@ -504,7 +509,7 @@ class _QuickTargets extends StatelessWidget {
                       return ActionChip(
                         visualDensity: VisualDensity.compact,
                         side: toolChipSide(context),
-                        avatar: Icon(
+                        avatar: AppIcon(
                           icon,
                           size: 15,
                           color: colorScheme.primary,
@@ -684,7 +689,7 @@ class _LiveCard extends StatelessWidget {
                           color: color,
                         ),
                       )
-                    : Icon(
+                    : AppIcon(
                         hasError
                             ? Icons.error_outline_rounded
                             : state == null
@@ -1012,6 +1017,7 @@ class _ReplyList extends StatelessWidget {
 Widget buildLocalPingPreviewForTesting({
   required LocalPingState state,
   required List<LocalPingReply> replies,
+  required TextEditingController controller,
   LocalPingOptions options = const LocalPingOptions(),
   NetworkInfo? network,
 }) {
@@ -1019,15 +1025,17 @@ Widget buildLocalPingPreviewForTesting({
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      ToolSegmented<LocalPingProtocol>(
-        values: LocalPingProtocol.values,
-        value: options.protocol,
-        labelOf: (value) => value.name.toUpperCase(),
-        onChanged: (_) {},
+      SegmentButtonGroup<LocalPingProtocol>(
+        options: [
+          for (final value in LocalPingProtocol.values)
+            SegmentOption(value: value, label: value.name.toUpperCase()),
+        ],
+        selected: options.protocol,
+        onSelected: (_) {},
       ),
       const SizedBox(height: 12),
-      _TargetField(
-        controller: TextEditingController(text: state.target),
+      LocalPingTargetField(
+        controller: controller,
         enabled: true,
         port: options.protocol == LocalPingProtocol.icmp ? null : options.port,
         onEditPort: () {},

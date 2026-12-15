@@ -1,7 +1,6 @@
 import 'package:bett_box/common/common.dart';
 import 'package:bett_box/common/network_matcher.dart';
 import 'package:bett_box/enum/enum.dart';
-import 'package:bett_box/models/models.dart';
 import 'package:bett_box/plugins/app.dart';
 import 'package:bett_box/plugins/service.dart';
 import 'package:bett_box/providers/providers.dart';
@@ -368,7 +367,7 @@ class NetworkFixItem extends ConsumerWidget {
         }
       }
     } catch (e) {
-      commonPrint.warn('Network fix error: $e');
+      commonPrint.warn('Network fix failed: $e', module: 'System');
       rethrow;
     }
   }
@@ -426,7 +425,10 @@ class HighPriorityItem extends ConsumerWidget {
             try {
               await globalState.appController.setProcessPriority(value);
             } catch (e) {
-              commonPrint.warn('Set process priority error: $e');
+              commonPrint.warn(
+                'Set process priority failed: $e',
+                module: 'System',
+              );
               if (context.mounted) {
                 context.showSnackBar('Failed to set process priority: $e');
               }
@@ -484,43 +486,58 @@ class DisableQuicSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final isManaged = ref.watch(
-      currentProfileProvider.select((profile) => profile?.isManaged ?? false),
-    );
-    final disableQuic = ref.watch(
-      vpnSettingProvider.select((state) => state.disableQuic),
-    );
-    final managedOptions = ref.watch(
-      managedSettingProvider.select((state) => state.options),
-    );
-    final managedQuic =
-        managedOptions['禁用内核QUIC流量'] ??
-        managedOptions['屏蔽内核QUIC流量'] ??
-        true;
-    final enabled = isManaged ? managedQuic : disableQuic;
-
-    return ListItem.switchItem(
-      title: Text(appLocalizations.disableQuic),
-      subtitle: Text(appLocalizations.disableQuicDesc),
-      delegate: SwitchDelegate(
-        value: enabled,
-        onChanged: (bool value) async {
-          ref
-              .read(vpnSettingProvider.notifier)
-              .updateState((state) => state.copyWith(disableQuic: value));
-          if (isManaged) {
-            globalState.appController.updateManagedSetting(
-              (state) => state.copyWith(
-                options: {
-                  ...state.options,
-                  '禁用内核QUIC流量': value,
-                }..remove('屏蔽内核QUIC流量'),
-              ),
-            );
-          }
-          globalState.appController.setupClashConfigDebounce();
-        },
+    final (:disableQuic, :disableQuicBypassDirect) = ref.watch(
+      vpnSettingProvider.select(
+        (state) => (
+          disableQuic: state.disableQuic,
+          disableQuicBypassDirect: state.disableQuicBypassDirect,
+        ),
       ),
+    );
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListItem.switchItem(
+          title: Text(appLocalizations.disableQuic),
+          subtitle: Text(appLocalizations.disableQuicDesc),
+          delegate: SwitchDelegate(
+            value: disableQuic,
+            onChanged: (bool value) {
+              ref
+                  .read(vpnSettingProvider.notifier)
+                  .updateState((state) => state.copyWith(disableQuic: value));
+            },
+          ),
+        ),
+        if (disableQuic) ...[
+          Divider(
+            height: 1,
+            thickness: 1,
+            color: context.colorScheme.outlineVariant.withValues(
+              alpha: context.colorScheme.brightness == Brightness.light
+                  ? 0.6
+                  : 0.45,
+            ),
+            indent: 16,
+            endIndent: 16,
+          ),
+          ListItem.switchItem(
+            title: Text(appLocalizations.disableQuicBypassDirect),
+            subtitle: Text(appLocalizations.disableQuicBypassDirectDesc),
+            delegate: SwitchDelegate(
+              value: disableQuicBypassDirect,
+              onChanged: (bool value) {
+                ref
+                    .read(vpnSettingProvider.notifier)
+                    .updateState(
+                      (state) => state.copyWith(disableQuicBypassDirect: value),
+                    );
+              },
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
@@ -750,12 +767,12 @@ class _TrayClickBehaviorDialogState extends State<_TrayClickBehaviorDialog> {
   List<SegmentOption<TrayClickBehavior>> get _options => [
     SegmentOption(
       value: TrayClickBehavior.showPanel,
-      icon: const Icon(Icons.dashboard_outlined),
+      icon: const AppIcon(Icons.dashboard_outlined),
       label: appLocalizations.showPanel,
     ),
     SegmentOption(
       value: TrayClickBehavior.showMenu,
-      icon: const Icon(Icons.menu),
+      icon: const AppIcon(Icons.menu),
       label: appLocalizations.showMenu,
     ),
   ];
@@ -1005,7 +1022,8 @@ class OtherSettingView extends StatefulWidget {
 
 class _OtherSettingViewState extends State<OtherSettingView>
     with WidgetsBindingObserver {
-  bool _showBatteryOptimization = false;
+  bool _showBatteryOptimization =
+      system.isAndroid && app.ignoringBatteryOptimizations == false;
   bool _isWaitingForSettings = false;
 
   @override
@@ -1041,7 +1059,7 @@ class _OtherSettingViewState extends State<OtherSettingView>
         if (isIgnoring || attempt >= maxRetries - 1) return;
         await Future.delayed(const Duration(milliseconds: 666));
       } catch (e) {
-        commonPrint.warn('Battery optimization check error: $e');
+        commonPrint.warn('Check battery optimization failed: $e');
         return;
       }
     }
@@ -1052,7 +1070,7 @@ class _OtherSettingViewState extends State<OtherSettingView>
     try {
       await app.requestIgnoreBatteryOptimizations();
     } catch (e) {
-      commonPrint.warn('Battery optimization error: $e');
+      commonPrint.warn('Request battery optimization failed: $e');
       _isWaitingForSettings = false;
     }
   }

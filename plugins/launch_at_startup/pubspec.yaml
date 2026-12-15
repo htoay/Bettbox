@@ -8,7 +8,8 @@ platforms:
   windows:
 
 environment:
-  sdk: ">=3.0.0 <4.0.0"
+  # 上游 >=3.14.0，鸿蒙工具链只有 Dart 3.12.2
+  sdk: ">=3.9.0 <4.0.0"
   flutter: ">=3.3.0"
 
 dependencies:

@@ -39,6 +39,24 @@ var
   ResultCode: Integer;
   WaitCount: Integer;
 begin
+  { Try to elegantly exit the main app using --exit parameter }
+  if FileExists(ExpandConstant('{app}\{{EXECUTABLE_NAME}}')) and IsProcessRunning('{{EXECUTABLE_NAME}}') then
+  begin
+    if IsUninstall then
+      UninstallProgressForm.StatusLabel.Caption := CustomMessage('ShuttingDownRunningApp')
+    else
+      WizardForm.StatusLabel.Caption := CustomMessage('ShuttingDownRunningApp');
+    Exec(ExpandConstant('{app}\{{EXECUTABLE_NAME}}'), '--exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+
+    { Wait up to 10 seconds for the main app and core to exit }
+    WaitCount := 0;
+    while (WaitCount < 20) and (IsProcessRunning('{{EXECUTABLE_NAME}}') or IsProcessRunning('{{CORE_EXECUTABLE_NAME}}')) do
+    begin
+      Sleep(500);
+      WaitCount := WaitCount + 1;
+    end;
+  end;
+
   if IsProcessRunning('{{HELPER_EXECUTABLE_NAME}}') then
   begin
     Exec('sc', 'stop {{HELPER_SERVICE_NAME}}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -52,24 +70,6 @@ begin
 
     if IsProcessRunning('{{HELPER_EXECUTABLE_NAME}}') then
       Exec('taskkill', '/f /im {{HELPER_EXECUTABLE_NAME}}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  end;
-
-  { Try to elegantly exit the main app using --exit parameter }
-  if FileExists(ExpandConstant('{app}\{{EXECUTABLE_NAME}}')) and IsProcessRunning('{{EXECUTABLE_NAME}}') then
-  begin
-    if IsUninstall then
-      UninstallProgressForm.StatusLabel.Caption := CustomMessage('ShuttingDownRunningApp')
-    else
-      WizardForm.StatusLabel.Caption := CustomMessage('ShuttingDownRunningApp');
-    Exec(ExpandConstant('{app}\{{EXECUTABLE_NAME}}'), '--exit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-
-    { Wait up to 4 seconds for the main app and core to exit }
-    WaitCount := 0;
-    while (WaitCount < 8) and (IsProcessRunning('{{EXECUTABLE_NAME}}') or IsProcessRunning('{{CORE_EXECUTABLE_NAME}}')) do
-    begin
-      Sleep(500);
-      WaitCount := WaitCount + 1;
-    end;
   end;
 
   { Fallback: force-kill if still running }
@@ -125,6 +125,11 @@ begin
     '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   
   DeleteFile(TempScriptPath);
+end;
+
+function ShouldRelaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|0}') = '1');
 end;
 
 function GenerateAuthKey: String;
@@ -204,6 +209,18 @@ begin
   Exec('sc', 'delete ' + ServiceName, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
+function CoreFirewallRuleArgs: String;
+begin
+  Result := 'name="{{DISPLAY_NAME}} Core" program="' + ExpandConstant('{app}\{{CORE_EXECUTABLE_NAME}}') + '"';
+end;
+
+procedure UnregisterCoreFirewallRule;
+var
+  ResultCode: Integer;
+begin
+  Exec('netsh', 'advfirewall firewall delete rule ' + CoreFirewallRuleArgs, '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
 procedure UnregisterTaskScheduler;
 var
   ResultCode: Integer;
@@ -264,6 +281,12 @@ begin
   Result := True;
 end;
 
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  ForceKillProcesses(False);
+  Result := '';
+end;
+
 function InitializeUninstall(): Boolean;
 var
   Response: Integer;
@@ -283,12 +306,6 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssInstall then
-  begin
-    { Let Inno Setup try CloseApplications first; force-kill any leftovers before files are copied. }
-    ForceKillProcesses(False);
-  end;
-
   if CurStep = ssPostInstall then
   begin
     RegisterHelperService;
@@ -306,6 +323,7 @@ begin
   if CurUninstallStep = usPostUninstall then
   begin
     UnregisterHelperService;
+    UnregisterCoreFirewallRule;
     
     UnregisterTaskScheduler;
     
@@ -350,3 +368,4 @@ Name: "{autoprograms}\\{{DISPLAY_NAME}}"; Filename: "{app}\\{{EXECUTABLE_NAME}}"
 Name: "{autodesktop}\\{{DISPLAY_NAME}}"; Filename: "{app}\\{{EXECUTABLE_NAME}}"; Tasks: desktopicon
 [Run]
 Filename: "{app}\\{{EXECUTABLE_NAME}}"; Description: "{cm:LaunchProgram,{{DISPLAY_NAME}}}"; Flags: {% if PRIVILEGES_REQUIRED == 'admin' %}runascurrentuser{% endif %} nowait postinstall skipifsilent
+Filename: "{app}\\{{EXECUTABLE_NAME}}"; Flags: {% if PRIVILEGES_REQUIRED == 'admin' %}runascurrentuser{% endif %} nowait; Check: ShouldRelaunch

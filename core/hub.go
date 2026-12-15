@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"slices"
 	"sort"
 	"strconv"
@@ -24,18 +25,22 @@ import (
 
 	"github.com/metacubex/mihomo/adapter"
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	adapterProvider "github.com/metacubex/mihomo/adapter/provider"
 	"github.com/metacubex/mihomo/common/observable"
 	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/common/yaml"
 	"github.com/metacubex/mihomo/component/age"
+	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/component/iface"
 	"github.com/metacubex/mihomo/component/mmdb"
+	"github.com/metacubex/mihomo/component/profile/cachefile"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/component/updater"
 	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/constant"
 	cp "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/hub/route"
 	"github.com/metacubex/mihomo/listener"
 	"github.com/metacubex/mihomo/log"
 	mihomoNtp "github.com/metacubex/mihomo/ntp/ntp"
@@ -101,6 +106,7 @@ func handleStartListener() bool {
 	isRunning = true
 	updateListeners()
 	resolver.ResetConnection()
+	activateAutoOverlays()
 	return true
 }
 
@@ -109,6 +115,7 @@ func handleStopListener() bool {
 	defer runLock.Unlock()
 	isRunning = false
 	listener.StopListener()
+	resetOverlays(tunnel.Proxies(), tunnel.Providers())
 	toolbox.FlushTrafficStats()
 	return true
 }
@@ -117,19 +124,28 @@ func handleGetIsInit() bool {
 	return isInit
 }
 
-func handleForceGc(forceFreeOSMemory, purge bool) {
-	go func() {
-		log.Infoln("[APP] Request force GC, forceFreeOSMemory=%t", forceFreeOSMemory)
+var forceGcMu sync.Mutex
+
+func freeCoreMemory(purge bool) {
+	tryUnloadGeoData()
+	runtime.GC()
+	debug.FreeOSMemory()
+	if purge {
+		purgeNativeMemory()
+	}
+}
+
+func handleForceGc(forceFreeOSMemory, purge bool) bool {
+	forceGcMu.Lock()
+	defer forceGcMu.Unlock()
+	log.Infoln("[APP] Request force GC, forceFreeOSMemory=%t, purge=%t", forceFreeOSMemory, purge)
+	if forceFreeOSMemory {
+		freeCoreMemory(purge)
+	} else {
 		tryUnloadGeoData()
-		if forceFreeOSMemory {
-			debug.FreeOSMemory()
-			if purge {
-				purgeNativeMemory()
-			}
-		} else {
-			runtime.GC()
-		}
-	}()
+		runtime.GC()
+	}
+	return true
 }
 
 func handleShutdown() bool {
@@ -163,9 +179,11 @@ func handleValidateConfig(params *ValidateConfigParams) string {
 		if err != nil {
 			return err.Error()
 		}
-		if constant.DefaultTestURL == params.Setup.TestURL {
+		if constant.DefaultTestURL == params.Setup.TestURL && len(overlayProxies(prepared.cfg.Proxies, prepared.cfg.Providers)) == 0 {
 			storePreparedSetup(prepared)
+			return ""
 		}
+		closeOverlays(prepared.cfg.Proxies, prepared.cfg.Providers)
 		return ""
 	}
 	return validateProfileContent([]byte(params.Data), params.AgeSecretKey)
@@ -278,6 +296,10 @@ func orderedGroupNames(proxies map[string]constant.Proxy) []string {
 }
 
 func marshalProxies(proxies map[string]constant.Proxy) ([]byte, error) {
+	return marshalProxiesAt(proxies, currentGroupsChangeSeq())
+}
+
+func marshalProxiesAt(proxies map[string]constant.Proxy, seq uint64) ([]byte, error) {
 	groupNames := orderedGroupNames(proxies)
 	payload := proxiesPayload{
 		Names:  make([]string, 0, len(proxies)),
@@ -329,7 +351,7 @@ func marshalProxies(proxies map[string]constant.Proxy) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	rememberGroupNows(nows)
+	rememberGroupNowsAt(nows, seq, true)
 	return data, nil
 }
 
@@ -339,7 +361,8 @@ func handleGetProxies() string {
 	if !isInit {
 		return ""
 	}
-	bytes, err := marshalProxies(tunnel.Proxies())
+	seq := currentGroupsChangeSeq()
+	bytes, err := marshalProxiesAt(tunnel.Proxies(), seq)
 	if err != nil {
 		log.Errorln("[APP] marshal proxies error: %v", err)
 		return ""
@@ -388,8 +411,12 @@ func handleChangeProxy(data string, fn func(string string)) {
 	}()
 }
 
+func getTrafficNow() (int64, int64) {
+	return statistic.DefaultManager.NowTraffic(state.CurrentState.OnlyStatisticsProxy)
+}
+
 func handleGetTraffic() string {
-	up, down := statistic.DefaultManager.NowTraffic(state.CurrentState.OnlyStatisticsProxy)
+	up, down := getTrafficNow()
 	traffic := map[string]int64{
 		"up":   up,
 		"down": down,
@@ -493,11 +520,86 @@ func closeConnections() {
 	})
 }
 
+func resolvesThrough(name, target string) bool {
+	seen := map[string]bool{}
+	for name != "" && !seen[name] {
+		if name == target {
+			return true
+		}
+		seen[name] = true
+		proxy, ok := toolbox.FindProxy(name)
+		if !ok {
+			return false
+		}
+		if _, group, ok := proxyGroupOf(proxy); ok {
+			name = group.Now()
+			continue
+		}
+		name = proxy.ProxyInfo().DialerProxy
+	}
+	return false
+}
+
+func dialerSupportsUDP(name string) bool {
+	seen := map[string]bool{}
+	for name != "" && !seen[name] {
+		seen[name] = true
+		proxy, ok := toolbox.FindProxy(name)
+		if !ok {
+			return true
+		}
+		if _, group, ok := proxyGroupOf(proxy); ok {
+			name = group.Now()
+			continue
+		}
+		if !proxy.SupportUDP() {
+			return false
+		}
+		name = proxy.ProxyInfo().DialerProxy
+	}
+	return true
+}
+
+func handleCheckDialerUDP(name string) bool {
+	runLock.Lock()
+	defer runLock.Unlock()
+	return dialerSupportsUDP(name)
+}
+
+func dialerDependents(groupName string) []string {
+	seen := map[string]bool{}
+	names := make([]string, 0)
+	visit := func(proxy constant.Proxy) {
+		name := proxy.Name()
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		if _, _, ok := proxyGroupOf(proxy); ok {
+			return
+		}
+		if dialer := proxy.ProxyInfo().DialerProxy; dialer != "" && resolvesThrough(dialer, groupName) {
+			names = append(names, name)
+		}
+	}
+	for _, proxy := range tunnel.Proxies() {
+		visit(proxy)
+	}
+	for _, provider := range tunnel.Providers() {
+		for _, proxy := range provider.Proxies() {
+			visit(proxy)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
 func handleCloseGroupConnections(groupName string) bool {
 	runLock.Lock()
 	defer runLock.Unlock()
+	targets := append(dialerDependents(groupName), groupName)
 	statistic.DefaultManager.Range(func(c statistic.Tracker) bool {
-		if slices.Contains(c.Info().Chain, groupName) {
+		if slices.ContainsFunc(c.Info().Chain, func(name string) bool { return slices.Contains(targets, name) }) {
 			_ = c.Close()
 		}
 		return true
@@ -588,6 +690,7 @@ func handleUpdateGeoData(geoType string, geoName string, fn func(value string)) 
 				fn(err.Error())
 				return
 			}
+			geodata.ClearGeoSiteCache()
 		}
 		fn("")
 	}()
@@ -690,7 +793,7 @@ func marshalInlineProviderContent(rawConfig *config.RawConfig, providerName stri
 	return yaml.Marshal(map[string]any{"proxies": payload})
 }
 
-const maxLogHistory = 512
+const maxLogHistory = 1024
 
 type logEntry struct {
 	log.Event
@@ -711,7 +814,14 @@ func ensureLogSubscriber() {
 		return
 	}
 	logSubscriber = log.Subscribe()
+	pending := make(chan logEntry, 256)
 	go func() {
+		for entry := range pending {
+			sendMessage(Message{Type: LogMessage, Data: entry})
+		}
+	}()
+	go func() {
+		defer close(pending)
 		for logData := range logSubscriber {
 			if logData.LogLevel < log.Level() {
 				continue
@@ -723,11 +833,10 @@ func ensureLogSubscriber() {
 					continue
 				}
 			}
-			message := &Message{
-				Type: LogMessage,
-				Data: entry,
+			select {
+			case pending <- entry:
+			default:
 			}
-			sendMessage(*message)
 		}
 	}()
 }
@@ -765,7 +874,7 @@ func handleGetCountryCode(ip string, fn func(value string)) {
 	go func() {
 		runLock.Lock()
 		defer runLock.Unlock()
-		codes := mmdb.IPInstance().LookupCode(net.ParseIP(ip))
+		codes := mmdb.LookupCode(net.ParseIP(ip))
 		if len(codes) == 0 {
 			fn("")
 			return
@@ -776,13 +885,19 @@ func handleGetCountryCode(ip string, fn func(value string)) {
 
 func handleGetMemory(fn func(value string)) {
 	go func() {
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m)
-		var retainedIdle uint64
-		if m.HeapIdle > m.HeapReleased {
-			retainedIdle = m.HeapIdle - m.HeapReleased
+		samples := []metrics.Sample{
+			{Name: "/memory/classes/heap/objects:bytes"},
+			{Name: "/memory/classes/heap/unused:bytes"},
+			{Name: "/memory/classes/heap/free:bytes"},
+			{Name: "/memory/classes/heap/stacks:bytes"},
 		}
-		mem := m.HeapInuse + retainedIdle + m.StackInuse
+		metrics.Read(samples)
+		var mem uint64
+		for _, sample := range samples {
+			if sample.Value.Kind() == metrics.KindUint64 {
+				mem += sample.Value.Uint64()
+			}
+		}
 		fn(strconv.FormatUint(mem, 10))
 	}()
 }
@@ -929,6 +1044,10 @@ func handleGetMode() string {
 
 func handleSetState(params string) {
 	_ = json.Unmarshal([]byte(params), state.CurrentState)
+	tunnel.SetBlockQUIC(
+		state.CurrentState.VpnProps.DisableQuic,
+		state.CurrentState.VpnProps.DisableQuicBypassDirect,
+	)
 	toolbox.ConfigureTrafficStats(
 		state.CurrentState.TrafficStats,
 		state.CurrentState.CurrentProfileName,
@@ -936,7 +1055,14 @@ func handleSetState(params string) {
 }
 
 func configSnippet(rawCfg *config.RawConfig) map[string]any {
+	proxies := make([]string, 0, len(rawCfg.Proxy))
+	for _, proxy := range rawCfg.Proxy {
+		if name, ok := proxy["name"].(string); ok {
+			proxies = append(proxies, name)
+		}
+	}
 	return map[string]any{
+		"proxies":        proxies,
 		"proxy-groups":   rawCfg.ProxyGroup,
 		"rules":          rawCfg.Rule,
 		"rule-providers": rawCfg.RuleProvider,
@@ -976,7 +1102,14 @@ func handleExportConfig(params *ExportConfigParams) error {
 			return err
 		}
 	}
-	bytes, err := json.Marshal(rawCfg)
+	exported := struct {
+		*config.RawConfig
+		NodeDns *nodeDnsExport `json:"x-node-dns,omitempty"`
+	}{RawConfig: rawCfg}
+	if params.NodeDns {
+		exported.NodeDns = deriveNodeDns(&rawCfg.DNS, rawCfg.Hosts, rawCfg.Proxy).export()
+	}
+	bytes, err := json.Marshal(exported)
 	if err != nil {
 		return err
 	}
@@ -1127,6 +1260,75 @@ func walkYamlScalars(node *yamlv3.Node, visit func(*yamlv3.Node)) {
 }
 
 func encodeYamlNode(root *yamlv3.Node) ([]byte, error) {
+	var restore []string
+	type replacedKey struct {
+		mapping *yamlv3.Node
+		index   int
+		key     *yamlv3.Node
+	}
+	var replaced []replacedKey
+	defer func() {
+		for _, item := range replaced {
+			item.mapping.Content[item.index] = item.key
+		}
+	}()
+	prefix := "__bettbox_key_"
+	walkYamlScalars(root, func(node *yamlv3.Node) {
+		for strings.Contains(node.Value, prefix) {
+			prefix += "_"
+		}
+	})
+	var replaceLongKeys func(node *yamlv3.Node) error
+	replaceLongKeys = func(node *yamlv3.Node) error {
+		if node.Kind == yamlv3.MappingNode {
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				key := node.Content[i]
+				if key.Kind != yamlv3.ScalarNode || len(key.Value) <= 128 {
+					continue
+				}
+				rendered, err := encodeYamlScalar(key)
+				if err != nil {
+					return err
+				}
+				if strings.Contains(rendered, "\n") {
+					continue
+				}
+				placeholder := fmt.Sprintf("%s%d__", prefix, len(restore)/2)
+				restore = append(restore, placeholder, rendered)
+				replaced = append(replaced, replacedKey{node, i, key})
+				node.Content[i] = &yamlv3.Node{
+					Kind:  yamlv3.ScalarNode,
+					Tag:   "!!str",
+					Value: placeholder,
+				}
+			}
+		}
+		for _, child := range node.Content {
+			if err := replaceLongKeys(child); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := replaceLongKeys(root); err != nil {
+		return nil, err
+	}
+	out, err := encodeYamlDocument(root)
+	if err != nil || len(restore) == 0 {
+		return out, err
+	}
+	return []byte(strings.NewReplacer(restore...).Replace(string(out))), nil
+}
+
+func encodeYamlScalar(node *yamlv3.Node) (string, error) {
+	out, err := encodeYamlDocument(node)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+func encodeYamlDocument(root *yamlv3.Node) ([]byte, error) {
 	var out strings.Builder
 	encoder := yamlv3.NewEncoder(&out)
 	encoder.SetIndent(2)
@@ -1168,7 +1370,16 @@ func marshalYamlNode(root *yamlv3.Node) ([]byte, error) {
 		restore = append(restore, string(next), string(char))
 		next++
 	}
+	originals := map[*yamlv3.Node]string{}
+	defer func() {
+		for node, value := range originals {
+			node.Value = value
+		}
+	}()
 	walkYamlScalars(root, func(node *yamlv3.Node) {
+		if _, ok := originals[node]; !ok {
+			originals[node] = node.Value
+		}
 		node.Value = strings.Map(func(char rune) rune {
 			if placeholder, ok := placeholders[char]; ok {
 				return placeholder
@@ -1263,10 +1474,11 @@ func handleSuspend(mode int) bool {
 			_ = c.Close()
 			return true
 		})
+		resetOverlays(tunnel.Proxies(), tunnel.Providers())
 		closeIdleOutbounds(tunnel.Proxies(), tunnel.Providers())
+		cachefile.FlushPendingFakeIP()
 
-		debug.FreeOSMemory()
-		purgeNativeMemory()
+		freeCoreMemory(true)
 		currentSuspendMode = 1
 
 	case 2:
@@ -1276,9 +1488,9 @@ func handleSuspend(mode int) bool {
 		log.Infoln("[APP] Doze suspend mode enabled")
 		pauseHealthChecks()
 		closeIdleOutbounds(tunnel.Proxies(), tunnel.Providers())
+		cachefile.FlushPendingFakeIP()
 		toolbox.SuspendTrafficStats(true)
-		debug.FreeOSMemory()
-		purgeNativeMemory()
+		freeCoreMemory(true)
 		currentSuspendMode = 2
 
 	case 0:
@@ -1294,6 +1506,7 @@ func handleSuspend(mode int) bool {
 			tunnel.OnRunning()
 			resumeHealthChecks()
 			resumeWireGuard()
+			activateAutoOverlays()
 
 			runLock.Lock()
 			cfg := currentConfig
@@ -1325,6 +1538,13 @@ func init() {
 			value = int32(delay)
 		}
 		pushDelay(Delay{Url: url, Name: name, Value: value})
+	}
+	route.SwitchProxiesCallback = func(string, string) {
+		notifyGroupsChanged()
+	}
+	route.StateChangedCallback = notifyGroupsChanged
+	adapterProvider.OnProxiesUpdated = func(string) {
+		notifyGroupsChanged()
 	}
 	statistic.DefaultRequestNotify = func(c statistic.Tracker) {
 		info := c.Info()

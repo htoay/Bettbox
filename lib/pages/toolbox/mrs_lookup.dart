@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:bett_box/clash/clash.dart';
 import 'package:bett_box/common/common.dart';
 import 'package:bett_box/enum/enum.dart';
@@ -12,7 +14,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'common.dart';
 
-class MrsLookupPage extends ConsumerStatefulWidget {
+class MrsLookupPage extends ConsumerStatefulWidget with WallpaperToolsTarget {
   final String? initialQuery;
 
   const MrsLookupPage({super.key, this.initialQuery});
@@ -24,7 +26,7 @@ class MrsLookupPage extends ConsumerStatefulWidget {
 class _MrsLookupPageState extends ConsumerState<MrsLookupPage>
     with ToolHistoryMixin<MrsLookupPage> {
   @override
-  String get historyKey => 'mrs';
+  ToolHistoryKey get historyKey => ToolHistoryKey.mrs;
 
   final _controller = TextEditingController();
   MrsPrepareResult? _prepare;
@@ -87,7 +89,7 @@ class _MrsLookupPageState extends ConsumerState<MrsLookupPage>
           tooltip: appLocalizations.settings,
           onPressed: () =>
               globalState.showAdaptiveSheet(child: const _MrsSettingsDialog()),
-          icon: const Icon(Icons.settings_outlined),
+          icon: const AppIcon(Icons.settings_outlined),
         ),
       ],
       body: ToolPageBody(
@@ -287,15 +289,17 @@ class _MatchList extends ConsumerWidget {
       final content = await clashCore.mrsDump(match.file);
       if (content.isEmpty) throw appLocalizations.mrsPrepareFailed;
       if (!context.mounted) return;
-      BaseNavigator.push(
-        context,
-        EditorPage(
-          title: '${match.kind.toUpperCase()},${match.name}',
-          content: content,
-          readOnly: true,
-          simple: true,
+      unawaited(
+        BaseNavigator.push(
+          context,
+          EditorPage(
+            title: '${match.kind.toUpperCase()},${match.name}',
+            content: content,
+            readOnly: true,
+            simple: true,
+          ),
+          maintainState: false,
         ),
-        maintainState: false,
       );
     }, needLoading: true);
   }
@@ -392,7 +396,7 @@ class _MatchList extends ConsumerWidget {
                       ),
                     Padding(
                       padding: const EdgeInsetsDirectional.only(start: 8),
-                      child: Icon(
+                      child: AppIcon(
                         switch (tapAction) {
                           MrsTapAction.viewRules => Icons.chevron_right_rounded,
                           MrsTapAction.copyUrl => Icons.link_rounded,

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:bett_box/common/common.dart';
+import 'package:bett_box/models/common.dart';
 import 'package:bett_box/state.dart';
 import 'package:defer_pointer/defer_pointer.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'builder.dart';
 import 'grid.dart';
+import 'popup.dart';
 
 typedef EditableGridWrapper = Widget Function(Widget child);
 
@@ -150,10 +152,12 @@ class _EditableGridState<T extends Object> extends State<EditableGrid<T>>
                 widget.crossAxisCount,
               ),
               mainAxisCellCount: widget.mainAxisCellCountOf?.call(item),
-              child: _FlipTile(
-                gridKey: _gridKey,
-                child: _buildTile(context, item, index),
-              ),
+              child: widget.editing
+                  ? _FlipTile(
+                      gridKey: _gridKey,
+                      child: _buildTile(context, item, index),
+                    )
+                  : _buildTile(context, item, index),
             ),
         ],
       ),
@@ -184,6 +188,7 @@ class _FlipTileState extends State<_FlipTile>
   );
   Offset? _last;
   Offset _from = Offset.zero;
+  double? _lastGridWidth;
 
   Offset get _offset =>
       Offset.lerp(_from, Offset.zero, _curve.value) ?? Offset.zero;
@@ -199,8 +204,23 @@ class _FlipTileState extends State<_FlipTile>
     if (!mounted) return;
     final box = context.findRenderObject();
     final grid = widget.gridKey.currentContext?.findRenderObject();
-    if (box is! RenderBox || !box.hasSize || grid == null) return;
+    if (box is! RenderBox ||
+        !box.hasSize ||
+        grid is! RenderBox ||
+        !grid.hasSize) {
+      return;
+    }
+    final gridWidth = grid.size.width;
+    final lastGridWidth = _lastGridWidth;
+    _lastGridWidth = gridWidth;
     final position = box.localToGlobal(Offset.zero, ancestor: grid);
+    if (lastGridWidth != null && (lastGridWidth - gridWidth).abs() > 0.5) {
+      _last = position;
+      _from = Offset.zero;
+      _controller.stop();
+      _controller.value = 1;
+      return;
+    }
     final last = _last;
     _last = position;
     if (last == null || (last - position).distance < 0.5) return;
@@ -249,7 +269,59 @@ class _EditTile<T extends Object> extends StatelessWidget {
       width: 22,
       height: 22,
       decoration: BoxDecoration(shape: BoxShape.circle, color: color),
-      child: Icon(icon, size: 13, color: fg),
+      child: AppIcon(icon, size: 13, color: fg),
+    );
+  }
+
+  Widget _buildTvTarget(
+    ColorScheme colorScheme,
+    Widget content,
+    VoidCallback? onTap,
+  ) {
+    return FocusStateBuilder(
+      builder: (context, focused) => DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          border: focused
+              ? Border.all(color: colorScheme.primary, width: 2.5)
+              : null,
+        ),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          child: ExcludeFocus(child: content),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTvTile(BuildContext context, Widget content) {
+    final colorScheme = context.colorScheme;
+    final onResize = this.onResize;
+    final onDelete = this.onDelete;
+    final items = [
+      if (onResize != null)
+        PopupMenuItemData(
+          icon: Icons.open_in_full_rounded,
+          label: appLocalizations.size,
+          onPressed: onResize,
+        ),
+      if (onDelete != null)
+        PopupMenuItemData(
+          icon: Icons.close_rounded,
+          label: appLocalizations.delete,
+          onPressed: onDelete,
+        ),
+    ];
+    if (items.isEmpty) return _buildTvTarget(colorScheme, content, null);
+    return CommonPopupBox(
+      targetBuilder: (open) => _buildTvTarget(
+        colorScheme,
+        content,
+        () => open(offset: const Offset(0, 20)),
+      ),
+      popup: CommonPopupMenu(items: items),
     );
   }
 
@@ -261,22 +333,7 @@ class _EditTile<T extends Object> extends StatelessWidget {
     final onDelete = this.onDelete;
     final content = AbsorbPointer(child: child);
     final tappable = isTv
-        ? FocusStateBuilder(
-            builder: (context, focused) => DecoratedBox(
-              position: DecorationPosition.foreground,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(20),
-                border: focused
-                    ? Border.all(color: colorScheme.primary, width: 2.5)
-                    : null,
-              ),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(20),
-                onTap: onDelete ?? onResize,
-                child: ExcludeFocus(child: content),
-              ),
-            ),
-          )
+        ? _buildTvTile(context, content)
         : GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: onResize,
@@ -286,19 +343,6 @@ class _EditTile<T extends Object> extends StatelessWidget {
       clipBehavior: Clip.none,
       children: [
         tappable,
-        if (onResize != null)
-          PositionedDirectional(
-            top: 6,
-            end: 6,
-            child: IgnorePointer(
-              child: _badge(
-                context,
-                Icons.open_in_full_rounded,
-                colorScheme.primary,
-                colorScheme.onPrimary,
-              ),
-            ),
-          ),
         if (onDelete != null)
           PositionedDirectional(
             top: -8,

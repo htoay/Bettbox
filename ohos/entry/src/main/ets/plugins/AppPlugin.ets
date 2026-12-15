@@ -194,7 +194,7 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
       // 注意：ArkTS 的 invokeMethod(method, args, callback?) 第二个参数是必填的
       plugin.channel.invokeMethod('appLinkAvailable', {});
     } else {
-      hilog.warn(DOMAIN, TAG, 'app link queued before engine is attached: %{public}s', uri);
+      hilog.warn(DOMAIN, TAG, 'app link queued before engine is attached: %{private}s', uri);
     }
   }
 
@@ -282,6 +282,10 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
     if (!ctx || url.length === 0) {
       return false;
     }
+    if (!/^https?:\/\//i.test(url)) {
+      hilog.warn(DOMAIN, TAG, 'openUrl rejected non-http(s) scheme');
+      return false;
+    }
     try {
       const want: Want = {
         action: 'ohos.want.action.viewData',
@@ -323,7 +327,8 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
   private async subscribeTrayActions(): Promise<void> {
     try {
       this.traySubscriber = await commonEventManager.createSubscriber({
-        events: [EVENT_TRAY_ACTION]
+        events: [EVENT_TRAY_ACTION],
+        publisherBundleName: 'com.appshub.bettbox'
       });
       commonEventManager.subscribe(
         this.traySubscriber,
@@ -1231,12 +1236,23 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
     }
   }
 
-  /** 从文件 URI 提取文件名（最后一段，URL 解码），异常时回退序号名 */
+  /** 从文件 URI 提取安全文件名（URL 解码后再剥离路径分隔符与目录穿越段） */
   private fileNameFromUri(uri: string, index: number): string {
     const path = uri.split('?')[0];
     const segment = path.split('/').pop() ?? '';
-    const name = decodeURIComponent(segment);
-    return name.length > 0 ? name : `file_${index}`;
+    let decoded = segment;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch (_) {
+      decoded = segment;
+    }
+    // 解码后再次剥离 '/'、'\' 与空字节，防止 %2F / ..%2F 路径穿越
+    const base = decoded.split(/[\\/]/).pop() ?? '';
+    const sanitized = base.replace(/[\x00-\x1f]/g, '').trim();
+    if (sanitized.length === 0 || sanitized === '.' || sanitized === '..') {
+      return `file_${index}`;
+    }
+    return sanitized;
   }
 
   /**

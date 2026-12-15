@@ -48,6 +48,7 @@ type Resolver struct {
 	cache                 dnsCache
 	policy                []dnsPolicy
 	defaultResolver       *Resolver
+	transports            []dnsClient
 }
 
 func (r *Resolver) LookupIPPrimaryIPv4(ctx context.Context, host string) (ips []netip.Addr, err error) {
@@ -398,15 +399,17 @@ func (r *Resolver) ClearCache() {
 
 func (r *Resolver) ResetConnection() {
 	if r != nil {
-		for _, c := range r.main {
-			c.ResetConnection()
-		}
-		for _, c := range r.fallback {
-			c.ResetConnection()
-		}
+		// The network changed: lookups still in flight went out on the old network and may never be
+		// answered. Forget them before resetting the clients, which can block (DoH waits for clientMu),
+		// so new requests start a fresh lookup right away instead of joining the old ones.
+		r.group.Reset()
+		r.resetClients()
 		if dr := r.defaultResolver; dr != nil {
 			dr.ResetConnection()
 		}
+		// Forget them again after: a lookup that started while the clients were being reset may be using
+		// a connection from before the change, and requests made after ResetConnection must not join it.
+		r.group.Reset()
 	}
 }
 
@@ -534,6 +537,7 @@ func NewResolver(config Config) (rs Resolvers) {
 		NameServer
 		dnsClient
 	}
+	var transports []dnsClient
 	cacheTransform := func(nameserver []NameServer) (result []dnsClient) {
 	LOOP:
 		for _, ns := range nameserver {
@@ -555,6 +559,7 @@ func NewResolver(config Config) (rs Resolvers) {
 					continue
 				}
 				dc = built[0]
+				transports = append(transports, dc)
 			}
 			nameServerCache = append(nameServerCache, struct {
 				NameServer
@@ -632,6 +637,7 @@ func NewResolver(config Config) (rs Resolvers) {
 		r.fallbackDomainFilters = config.FallbackDomainFilter
 		r.fallbackLazyQuery = config.FallbackLazyQuery
 	}
+	r.transports = transports
 
 	return
 }

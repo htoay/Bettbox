@@ -10,11 +10,16 @@ import 'models.dart';
 part 'generated/config.freezed.dart';
 part 'generated/config.g.dart';
 
-const defaultBypassDomain = [
+const _restoredBypassDomain = [
   '*.jd.com',
+  '*.360buyimg.com',
   '*.zhihu.com',
   '*.zhimg.com',
-  '*.360buyimg.com',
+  '*.qq.com',
+];
+
+const defaultBypassDomain = [
+  ..._restoredBypassDomain,
   'localhost',
   '127.*',
   '[::1]',
@@ -45,7 +50,7 @@ const defaultNetworkProps = NetworkProps();
 const defaultProxiesStyle = ProxiesStyle();
 const defaultWindowProps = WindowProps();
 const defaultAccessControl = AccessControl();
-const defaultThemeProps = ThemeProps();
+final defaultThemeProps = ThemeProps(usePhosphorIcons: system.isAndroid);
 
 const List<DashboardWidget> defaultDashboardWidgets = [
   DashboardWidget.networkSpeed,
@@ -61,14 +66,21 @@ const List<DashboardWidget> defaultDashboardWidgets = [
 ];
 
 const List<DashboardWidget> defaultAndroidDashboardWidgets = [
-  DashboardWidget.outboundModeV2,
-  DashboardWidget.networkSpeed,
-  DashboardWidget.trafficUsage,
+  DashboardWidget.profileInfo,
   DashboardWidget.networkDetection,
   DashboardWidget.connectionsCount,
   DashboardWidget.memoryInfo,
+  DashboardWidget.trafficUsage,
   DashboardWidget.startButton,
 ];
+
+const Map<String, String> defaultAndroidDashboardSizes = {
+  'networkDetection': 'wide',
+  'connectionsCount': 'tall',
+  'memoryInfo': 'tall',
+  'trafficUsage': 'wide',
+  'startButton': 'wide',
+};
 
 final _dashboardWidgetNames = {
   for (final entry in _$DashboardWidgetEnumMap.entries) entry.value: entry.key,
@@ -209,6 +221,7 @@ abstract class AppSettingProps with _$AppSettingProps {
     String? startSwitchOffLabel,
     @Default(true) bool enableNavBarHapticFeedback,
     @Default(true) bool autoCheckUpdate,
+    @Default(true) bool autoDownloadUpdate,
     @Default(false) bool showLabel,
     @Default(false) bool disclaimerAccepted,
     @Default(true) bool minimizeOnExit,
@@ -227,6 +240,10 @@ abstract class AppSettingProps with _$AppSettingProps {
     List<SidebarFlyoutEntry> sidebarFlyoutEntries,
     String? dashboardTitle,
     @Default(false) bool dashboardWatermark,
+    @JsonKey(unknownEnumValue: DashboardPanel.zashboard)
+    @Default(DashboardPanel.zashboard)
+    DashboardPanel dashboardPanel,
+    @Default(true) bool dashboardPanelHttps,
     @Default(<String>[]) List<String> toolboxTiles,
     @JsonKey(unknownEnumValue: MrsTapAction.viewRules)
     @Default(MrsTapAction.viewRules)
@@ -236,7 +253,9 @@ abstract class AppSettingProps with _$AppSettingProps {
     @Default(true) bool ipRiskAlert,
     @Default(IperfOptions()) IperfOptions iperfOptions,
     @Default(LocalPingOptions()) LocalPingOptions localPingOptions,
-    @Default(<String, String>{}) Map<String, String> mobileDashboardSizes,
+    @Default(TracerouteOptions()) TracerouteOptions tracerouteOptions,
+    @Default(defaultAndroidDashboardSizes)
+    Map<String, String> mobileDashboardSizes,
     @Default(<String, String>{}) Map<String, String> desktopDashboardSizes,
   }) = _AppSettingProps;
 
@@ -323,7 +342,8 @@ abstract class VpnProps with _$VpnProps {
     @Default(false) bool storeFix,
     @Default(false) bool networkFix,
     @Default(false) bool loopbackProtection,
-    @Default(false) bool disableQuic,
+    @Default(true) bool disableQuic,
+    @Default(false) bool disableQuicBypassDirect,
     @Default(false) bool highPriorityNotification,
     @Default(false) bool networkSpeedNotification,
     @Default(false) bool trayEnhancement,
@@ -354,11 +374,19 @@ abstract class VpnProps with _$VpnProps {
   }
 }
 
+const _removedBypassDomain = {
+  '::1',
+  '*jd.com',
+  '*zhihu.com',
+  '*zhimg.com',
+  '*360buyimg.com',
+};
+
 List<String> bypassDomainSafeFromJson(List<dynamic>? bypassDomain) {
   try {
     return bypassDomain
             ?.map((e) => e.toString())
-            .where((e) => e != '::1')
+            .where((e) => !_removedBypassDomain.contains(e))
             .toList() ??
         defaultBypassDomain;
   } catch (_) {
@@ -367,8 +395,9 @@ List<String> bypassDomainSafeFromJson(List<dynamic>? bypassDomain) {
 }
 
 int concurrencyLimitFromJson(Object? value) {
-  if (value is! int || value > 32) return maxDelayTestConcurrency;
-  return value < 1 ? 1 : value;
+  if (value is! int) return defaultDelayTestConcurrency;
+  if (value > defaultDelayTestConcurrency) return maxDelayTestConcurrency;
+  return value < 4 ? 4 : value;
 }
 
 @freezed
@@ -381,6 +410,7 @@ abstract class NetworkProps with _$NetworkProps {
     @Default(true) bool bypassPrivateRoute,
     @Default([]) List<String> bypassPrivateRouteAddress,
     @Default(ProfileSwitchMode.hotReload) ProfileSwitchMode profileSwitchMode,
+    @Default(1) int bypassDomainRevision,
   }) = _NetworkProps;
 
   factory NetworkProps.fromJson(Map<String, Object?>? json) =>
@@ -407,7 +437,7 @@ abstract class ProxiesStyle with _$ProxiesStyle {
     @Default(DelayAnimationType.pulse) DelayAnimationType delayAnimation,
     @Default(true) bool syncDelayAnimation,
     @Default({}) Map<String, String> iconMap,
-    @Default(maxDelayTestConcurrency)
+    @Default(defaultDelayTestConcurrency)
     @JsonKey(fromJson: concurrencyLimitFromJson)
     int concurrencyLimit,
     @Default(false) bool autoStickyHeader,
@@ -432,6 +462,37 @@ abstract class TextScale with _$TextScale {
 }
 
 @freezed
+abstract class WallpaperProps with _$WallpaperProps {
+  const factory WallpaperProps({
+    String? file,
+    @Default(WallpaperEffect.top)
+    @JsonKey(unknownEnumValue: WallpaperEffect.top)
+    WallpaperEffect effect,
+    double? fade,
+    double? blur,
+    double? title,
+    double? opacity,
+    double? sidebar,
+    @Default(WallpaperSidebar.card)
+    @JsonKey(unknownEnumValue: WallpaperSidebar.card)
+    WallpaperSidebar sidebarStyle,
+    double? navBar,
+    double? veil,
+    @Default(true) bool legible,
+    @Default({WallpaperPage.editor})
+    @JsonKey(unknownEnumValue: WallpaperPage.editor)
+    Set<WallpaperPage> hiddenPages,
+    @Default(0.5) double focusX,
+    @Default(0.5) double focusY,
+    @Default(false) bool separate,
+    @Default([]) List<WallpaperProps> history,
+  }) = _WallpaperProps;
+
+  factory WallpaperProps.fromJson(Map<String, Object?> json) =>
+      _$WallpaperPropsFromJson(json);
+}
+
+@freezed
 abstract class ThemeProps with _$ThemeProps {
   const factory ThemeProps({
     int? primaryColor,
@@ -439,9 +500,13 @@ abstract class ThemeProps with _$ThemeProps {
     @Default(ThemeMode.system) ThemeMode themeMode,
     @Default(DynamicSchemeVariant.content) DynamicSchemeVariant schemeVariant,
     @Default(TextScale()) TextScale textScale,
-    @Default(false) bool useDarkIcon,
     @Default(false) bool useHarmonyFont,
+    @Default(true) bool usePhosphorIcons,
     @Default(false) bool invertTrayIcon,
+    @Default(WallpaperProps()) WallpaperProps wallpaper,
+    @JsonKey(unknownEnumValue: ActionStyle.plain)
+    @Default(ActionStyle.plain)
+    ActionStyle actionStyle,
   }) = _ThemeProps;
 
   factory ThemeProps.fromJson(Map<String, Object?> json) =>
@@ -452,7 +517,10 @@ abstract class ThemeProps with _$ThemeProps {
       return defaultThemeProps;
     }
     try {
-      return ThemeProps.fromJson(json);
+      final props = ThemeProps.fromJson(json);
+      return json.containsKey('usePhosphorIcons')
+          ? props
+          : props.copyWith(usePhosphorIcons: system.isAndroid);
     } catch (_) {
       return defaultThemeProps;
     }
@@ -472,7 +540,9 @@ extension ScriptPropsExt on ScriptProps {
       scripts.where((script) => script.id == id).firstOrNull;
 
   Script? scriptOf(Profile profile) =>
-      profile.isManaged ? null : findScript(profile.scriptId);
+      profile.isManaged || profile.bundle?.scriptKey != null
+      ? null
+      : findScript(profile.scriptId);
 
   Future<ScriptProps> externalize() async {
     if (scripts.every((script) => script.content.isEmpty)) return this;
@@ -485,7 +555,7 @@ extension ScriptPropsExt on ScriptProps {
       try {
         next.add(await script.writeContent(script.content));
       } catch (e) {
-        commonPrint.error('Failed to store script ${script.label}: $e');
+        commonPrint.error('Save ${script.label} failed: $e', module: 'Script');
         next.add(script);
       }
     }
@@ -510,10 +580,8 @@ abstract class CustomRoute with _$CustomRoute {
 
 @freezed
 abstract class CustomRegion with _$CustomRegion {
-  const factory CustomRegion({
-    required String name,
-    required String regex,
-  }) = _CustomRegion;
+  const factory CustomRegion({required String name, required String regex}) =
+      _CustomRegion;
 
   factory CustomRegion.fromJson(Map<String, Object?> json) =>
       _$CustomRegionFromJson(json);
@@ -529,6 +597,7 @@ abstract class ManagedProps with _$ManagedProps {
     @Default([]) List<String> removed,
     List<String>? regions,
     @Default([]) List<CustomRegion> customRegions,
+    @Default([]) List<Rule> rules,
   }) = _ManagedProps;
 
   factory ManagedProps.fromJson(Map<String, Object?> json) =>
@@ -544,6 +613,8 @@ abstract class Config with _$Config {
     @Default([]) List<Profile> profiles,
     @Default([]) List<HotKeyAction> hotKeyActions,
     String? currentProfileId,
+    @Default(false) bool overrideDns,
+    @Default(true) bool nodeDns,
     @Default(false) bool overrideNtp,
     @Default(false) bool overrideSniffer,
     @Default(false) bool overrideTunnel,
@@ -562,8 +633,11 @@ abstract class Config with _$Config {
     ClashConfig patchClashConfig,
     @Default(ScriptProps()) ScriptProps scriptProps,
     @Default(ManagedProps()) ManagedProps managedProps,
+    @Default([]) List<ProxyNode> nodes,
     @Default('') String nodeExcludeFilter,
     @Default(5000) int healthCheckTimeout,
+    int? testInterval,
+    int? testTolerance,
   }) = _Config;
 
   factory Config.fromJson(Map<String, Object?> json) => _$ConfigFromJson(json);
@@ -651,9 +725,86 @@ abstract class Config with _$Config {
       }
     } catch (_) {}
 
-    return Config.fromJson(json);
+    try {
+      final patch = json['patchClashConfig'];
+      final sniffer = patch is Map ? patch['sniffer'] : null;
+      final skip = sniffer is Map ? sniffer['skip-dst-address'] : null;
+      if (sniffer is Map &&
+          skip is List &&
+          skip.length == _legacySkipDstAddress.length &&
+          _legacySkipDstAddress.containsAll(skip)) {
+        sniffer.remove('skip-dst-address');
+      }
+    } catch (_) {}
+
+    try {
+      final networkProps = json['networkProps'];
+      final bypassDomain = networkProps is Map
+          ? networkProps['bypassDomain']
+          : null;
+      if (networkProps is Map && networkProps['bypassDomainRevision'] == null) {
+        if (bypassDomain is List) {
+          networkProps['bypassDomain'] = [
+            ..._restoredBypassDomain.where((e) => !bypassDomain.contains(e)),
+            ...bypassDomain,
+          ];
+        }
+        networkProps['bypassDomainRevision'] = 1;
+      }
+    } catch (_) {}
+
+    try {
+      return Config.fromJson(json);
+    } catch (e) {
+      commonPrint.warn('Config partially invalid: $e');
+      return Config.fromJson(_dropInvalidSections(json));
+    }
   }
 }
+
+bool _isValidConfig(Map<String, Object?> json) {
+  try {
+    Config.fromJson(json);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+Map<String, Object?> _dropInvalidSections(Map<String, Object?> json) {
+  final result = <String, Object?>{};
+  for (final MapEntry(:key, :value) in json.entries) {
+    if (_isValidConfig({key: value})) {
+      result[key] = value;
+    } else if (value is List) {
+      result[key] = [
+        for (final item in value)
+          if (_isValidConfig({
+            key: [item],
+          }))
+            item,
+      ];
+    }
+  }
+  return result;
+}
+
+const _legacySkipDstAddress = {
+  '91.108.56.0/22',
+  '91.108.4.0/22',
+  '91.108.8.0/22',
+  '91.108.16.0/22',
+  '91.108.12.0/22',
+  '149.154.160.0/20',
+  '91.105.192.0/23',
+  '91.108.20.0/22',
+  '185.76.151.0/24',
+  '2001:b28:f23d::/48',
+  '2001:b28:f23f::/48',
+  '2001:67c:4e8::/48',
+  '2001:b28:f23c::/48',
+  '2a0a:f280::/32',
+};
 
 extension ConfigExt on Config {
   Profile? get currentProfile {

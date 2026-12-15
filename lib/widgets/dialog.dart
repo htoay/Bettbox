@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:bett_box/state.dart';
+
 import 'sheet.dart';
 import 'text.dart';
 
@@ -18,6 +19,7 @@ class CommonDialog extends ConsumerWidget {
   final EdgeInsets? padding;
   final bool overrideScroll;
   final Color? backgroundColor;
+  final bool canPop;
 
   const CommonDialog({
     super.key,
@@ -28,6 +30,7 @@ class CommonDialog extends ConsumerWidget {
     this.padding,
     this.overrideScroll = false,
     this.backgroundColor,
+    this.canPop = true,
   });
 
   List<Widget>? _buildActions(BuildContext context) {
@@ -123,12 +126,13 @@ class CommonDialog extends ConsumerWidget {
     final isTv = globalState.isAndroidTV;
     final theme = Theme.of(context);
     return PopScope(
-      canPop: !isTv,
+      canPop: canPop && !isTv,
       onPopInvokedWithResult: !isTv
           ? null
           : (didPop, result) {
               if (didPop) return;
               if (dismissTvInputFocus()) return;
+              if (!canPop) return;
               if (ModalRoute.of(context)?.isCurrent != true) return;
               Navigator.of(context).pop();
             },

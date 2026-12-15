@@ -377,49 +377,71 @@ func listenTunBridge(sockPathChar *C.char) C.int {
 			_ = ul.SetDeadline(time.Now().Add(120 * time.Second))
 		}
 
-		conn, err := listener.Accept()
-		if err != nil {
-			// fd 可能已经从另一条通道（抽象 socket）送达并建好 TUN：
-			// 此时本监听的超时属于预期，用低级别日志，避免应用把核心 Error 当提示弹出
-			if tunStartedSince(startedAt) {
-				log.Infoln("[TUN Bridge] listener %s expired after tun already started", path)
-			} else {
-				log.Errorln("[TUN Bridge] Accept error: %v", err)
-			}
-			return
-		}
-		defer conn.Close()
-
-		uconn, ok := conn.(*net.UnixConn)
-		if !ok {
-			log.Errorln("[TUN Bridge] not unix conn")
-			return
-		}
-
-		_ = uconn.SetReadDeadline(time.Now().Add(30 * time.Second))
-
-		buf := make([]byte, 1)
-		oob := make([]byte, syscall.CmsgSpace(4))
-		_, oobn, _, _, err := uconn.ReadMsgUnix(buf, oob)
-		if err != nil {
-			log.Errorln("[TUN Bridge] ReadMsgUnix error: %v", err)
-			return
-		}
-
-		msgs, err := syscall.ParseSocketControlMessage(oob[:oobn])
-		if err != nil {
-			log.Errorln("[TUN Bridge] ParseSocketControlMessage error: %v", err)
-			return
-		}
-		for _, msg := range msgs {
-			fds, err := syscall.ParseUnixRights(&msg)
-			if err == nil && len(fds) > 0 {
-				log.Infoln("[TUN Bridge] Received valid tun fd via SCM_RIGHTS: %d", fds[0])
-				handleStartTun(fds[0], nil)
+		expectedUID := uint32(os.Getuid())
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				// fd 可能已经从另一条通道（抽象 socket）送达并建好 TUN：
+				// 此时本监听的超时属于预期，用低级别日志，避免应用把核心 Error 当提示弹出
+				if tunStartedSince(startedAt) {
+					log.Infoln("[TUN Bridge] listener %s expired after tun already started", path)
+				} else {
+					log.Errorln("[TUN Bridge] Accept error: %v", err)
+				}
 				return
 			}
+
+			uconn, ok := conn.(*net.UnixConn)
+			if !ok {
+				_ = conn.Close()
+				log.Errorln("[TUN Bridge] not unix conn")
+				continue
+			}
+
+			// 校验对端凭据（SO_PEERCRED），仅允许同 UID 进程（本应用 VPN 扩展）投递 TUN fd
+			rawConn, err := uconn.SyscallConn()
+			if err != nil {
+				_ = uconn.Close()
+				log.Errorln("[TUN Bridge] SyscallConn error: %v", err)
+				continue
+			}
+			var peerCred *syscall.Ucred
+			var credErr error
+			if ctrlErr := rawConn.Control(func(fd uintptr) {
+				peerCred, credErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
+			}); ctrlErr != nil || credErr != nil || peerCred == nil || peerCred.Uid != expectedUID {
+				_ = uconn.Close()
+				log.Warnln("[TUN Bridge] Rejected unauthorized peer connection (ctrlErr=%v credErr=%v)", ctrlErr, credErr)
+				continue
+			}
+
+			_ = uconn.SetReadDeadline(time.Now().Add(30 * time.Second))
+
+			buf := make([]byte, 1)
+			oob := make([]byte, syscall.CmsgSpace(4))
+			_, oobn, _, _, err := uconn.ReadMsgUnix(buf, oob)
+			_ = uconn.Close()
+			if err != nil {
+				log.Errorln("[TUN Bridge] ReadMsgUnix error: %v", err)
+				return
+			}
+
+			msgs, err := syscall.ParseSocketControlMessage(oob[:oobn])
+			if err != nil {
+				log.Errorln("[TUN Bridge] ParseSocketControlMessage error: %v", err)
+				return
+			}
+			for _, msg := range msgs {
+				fds, err := syscall.ParseUnixRights(&msg)
+				if err == nil && len(fds) > 0 {
+					log.Infoln("[TUN Bridge] Received valid tun fd via SCM_RIGHTS: %d", fds[0])
+					handleStartTun(fds[0], nil)
+					return
+				}
+			}
+			log.Errorln("[TUN Bridge] No fd found in SCM_RIGHTS control message")
+			return
 		}
-		log.Errorln("[TUN Bridge] No fd found in SCM_RIGHTS control message")
 	}(l, sockPath)
 
 	return 0

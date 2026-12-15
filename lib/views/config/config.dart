@@ -3,6 +3,7 @@ import 'package:bett_box/models/clash_config.dart';
 import 'package:bett_box/models/config.dart';
 import 'package:bett_box/providers/providers.dart';
 import 'package:bett_box/state.dart';
+import 'package:bett_box/views/config/dns.dart';
 import 'package:bett_box/views/config/general.dart';
 import 'package:bett_box/views/config/network.dart';
 import 'package:bett_box/views/config/ntp.dart';
@@ -27,7 +28,7 @@ class _ConfigViewState extends State<ConfigView> {
       ListItem.next(
         title: Text(appLocalizations.general),
         subtitle: Text(appLocalizations.generalDesc),
-        leading: const Icon(Icons.build_outlined),
+        leading: const AppIcon(Icons.build_outlined),
         delegate: NextDelegate(
           title: appLocalizations.general,
           builder: (_) => const GeneralListView(),
@@ -37,7 +38,7 @@ class _ConfigViewState extends State<ConfigView> {
       ListItem.next(
         title: Text(appLocalizations.network),
         subtitle: Text(appLocalizations.networkDesc),
-        leading: const Icon(Icons.vpn_key_outlined),
+        leading: const AppIcon(Icons.vpn_key_outlined),
         delegate: NextDelegate(
           title: appLocalizations.network,
           blur: false,
@@ -69,7 +70,7 @@ class _ConfigViewState extends State<ConfigView> {
                         );
                   },
                   tooltip: appLocalizations.reset,
-                  icon: const Icon(Icons.replay),
+                  icon: const AppIcon(Icons.replay),
                 );
               },
             ),
@@ -78,9 +79,50 @@ class _ConfigViewState extends State<ConfigView> {
         ),
       ),
       ListItem.next(
+        title: const Text('DNS'),
+        subtitle: Text(appLocalizations.dnsDesc),
+        leading: const AppIcon(Icons.dns_outlined),
+        delegate: NextDelegate(
+          title: 'DNS',
+          actions: [
+            Consumer(
+              builder: (context, ref, _) {
+                return IconButton(
+                  onPressed: () async {
+                    final res = await globalState.showMessage(
+                      title: appLocalizations.reset,
+                      message: TextSpan(text: appLocalizations.resetTip),
+                    );
+                    if (res != true || !context.mounted) {
+                      return;
+                    }
+                    ref
+                        .read(patchClashConfigProvider.notifier)
+                        .updateState(
+                          (state) => state.copyWith(dns: defaultDns),
+                        );
+                  },
+                  tooltip: appLocalizations.reset,
+                  icon: const AppIcon(Icons.replay),
+                );
+              },
+            ),
+            Builder(
+              builder: (context) => IconButton(
+                onPressed: () => showDnsTrace(context),
+                tooltip: appLocalizations.dnsTrace,
+                icon: const AppIcon(Icons.build_outlined),
+              ),
+            ),
+          ],
+          builder: (_) => const DnsListView(),
+          blur: false,
+        ),
+      ),
+      ListItem.next(
         title: const Text('NTP'),
         subtitle: Text(appLocalizations.ntpDesc),
-        leading: const Icon(Icons.access_time_outlined),
+        leading: const AppIcon(Icons.access_time_outlined),
         delegate: NextDelegate(
           title: 'NTP',
           actions: [
@@ -102,7 +144,7 @@ class _ConfigViewState extends State<ConfigView> {
                         );
                   },
                   tooltip: appLocalizations.reset,
-                  icon: const Icon(Icons.replay),
+                  icon: const AppIcon(Icons.replay),
                 );
               },
             ),
@@ -114,7 +156,7 @@ class _ConfigViewState extends State<ConfigView> {
       ListItem.next(
         title: const Text('Hosts'),
         subtitle: Text(appLocalizations.hostsDesc),
-        leading: const Icon(Icons.view_list_outlined),
+        leading: const AppIcon(Icons.view_list_outlined),
         delegate: NextDelegate(
           blur: false,
           title: 'Hosts',
@@ -154,7 +196,7 @@ class _ConfigViewState extends State<ConfigView> {
       ListItem.next(
         title: Text(appLocalizations.sniffer),
         subtitle: Text(appLocalizations.snifferDesc),
-        leading: const Icon(Icons.radar_outlined),
+        leading: const AppIcon(Icons.radar_outlined),
         delegate: NextDelegate(
           title: appLocalizations.sniffer,
           actions: [
@@ -176,7 +218,7 @@ class _ConfigViewState extends State<ConfigView> {
                         );
                   },
                   tooltip: appLocalizations.reset,
-                  icon: const Icon(Icons.replay),
+                  icon: const AppIcon(Icons.replay),
                 );
               },
             ),
@@ -188,7 +230,7 @@ class _ConfigViewState extends State<ConfigView> {
       ListItem.next(
         title: Text(appLocalizations.tunnel),
         subtitle: Text(appLocalizations.tunnelDesc),
-        leading: const Icon(Icons.swap_horiz_outlined),
+        leading: const AppIcon(Icons.swap_horiz_outlined),
         delegate: NextDelegate(
           title: appLocalizations.tunnel,
           actions: [
@@ -210,7 +252,7 @@ class _ConfigViewState extends State<ConfigView> {
                         );
                   },
                   tooltip: appLocalizations.reset,
-                  icon: const Icon(Icons.replay),
+                  icon: const AppIcon(Icons.replay),
                 );
               },
             ),
@@ -222,7 +264,7 @@ class _ConfigViewState extends State<ConfigView> {
       ListItem.next(
         title: Text(appLocalizations.experimental),
         subtitle: Text(appLocalizations.experimentalDesc),
-        leading: const Icon(Icons.science_outlined),
+        leading: const AppIcon(Icons.science_outlined),
         delegate: NextDelegate(
           title: appLocalizations.experimental,
           actions: [
@@ -245,7 +287,7 @@ class _ConfigViewState extends State<ConfigView> {
                         );
                   },
                   tooltip: appLocalizations.reset,
-                  icon: const Icon(Icons.replay),
+                  icon: const AppIcon(Icons.replay),
                 );
               },
             ),

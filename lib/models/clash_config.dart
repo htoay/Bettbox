@@ -155,22 +155,7 @@ abstract class Sniffer with _$Sniffer {
     @Default(['192.168.0.3/32'])
     @JsonKey(name: 'skip-src-address')
     List<String> skipSrcAddress,
-    @Default([
-      '91.108.56.0/22',
-      '91.108.4.0/22',
-      '91.108.8.0/22',
-      '91.108.16.0/22',
-      '91.108.12.0/22',
-      '149.154.160.0/20',
-      '91.105.192.0/23',
-      '91.108.20.0/22',
-      '185.76.151.0/24',
-      '2001:b28:f23d::/48',
-      '2001:b28:f23f::/48',
-      '2001:67c:4e8::/48',
-      '2001:b28:f23c::/48',
-      '2a0a:f280::/32',
-    ])
+    @Default(telegramCidrs)
     @JsonKey(name: 'skip-dst-address')
     List<String> skipDstAddress,
     @Default(['Mijia Cloud', '+.push.apple.com'])
@@ -199,7 +184,7 @@ abstract class Sniffer with _$Sniffer {
   }
 }
 
-List<String> _formJsonPorts(List? ports) {
+List<String> _formJsonPorts(List<dynamic>? ports) {
   return ports?.map((item) => item.toString()).toList() ?? [];
 }
 
@@ -321,8 +306,6 @@ abstract class Tun with _$Tun {
 extension TunExt on Tun {
   Tun getRealTun(
     bool bypassPrivateRoute, {
-    String? fakeIpRange,
-    String? fakeIpRangeV6,
     List<String>? bypassPrivateRouteAddress,
   }) {
     if (system.isDesktop) {
@@ -377,7 +360,7 @@ abstract class FallbackFilter with _$FallbackFilter {
 abstract class Dns with _$Dns {
   const factory Dns({
     @Default(true) bool enable,
-    @Default('0.0.0.0:10053') String listen,
+    @Default('0.0.0.0:1053') String listen,
     @Default(false) @JsonKey(name: 'prefer-h3') bool preferH3,
     @Default(CacheAlgorithm.arc)
     @JsonKey(name: 'cache-algorithm')
@@ -386,7 +369,7 @@ abstract class Dns with _$Dns {
     @Default(true) @JsonKey(name: 'use-system-hosts') bool useSystemHosts,
     @Default(false) @JsonKey(name: 'respect-rules') bool respectRules,
     @Default(true) bool ipv6,
-    @Default(['114.114.114.114'])
+    @Default(['223.6.6.6', '119.29.29.29'])
     @JsonKey(name: 'default-nameserver')
     List<String> defaultNameserver,
     @Default(DnsMode.fakeIp)
@@ -403,44 +386,50 @@ abstract class Dns with _$Dns {
       '*',
       'rule-set:private_bettbox',
       'rule-set:fakeip-filter_bettbox',
-      'rule-set:category-ntp_bettbox',
-      'rule-set:cn_bettbox',
       'rule-set:connectivity-check_bettbox',
+      'rule-set:cn_bettbox',
     ])
     @JsonKey(name: 'fake-ip-filter')
     List<String> fakeIpFilter,
     @Default(1) @JsonKey(name: 'fake-ip-ttl') int fakeIpTtl,
     @Default({
-      'rule-set:cn_bettbox': '119.29.29.29',
+      'rule-set:cn_bettbox': 'https://223.5.5.5/dns-query#DIRECT, https://doh.pub/dns-query#DIRECT',
       'rule-set:private_bettbox': 'system',
       '*': 'system',
     })
     @JsonKey(name: 'nameserver-policy')
     Map<String, String> nameserverPolicy,
-    @Default(['1.1.1.1']) List<String> nameserver,
+    @Default(['tcp://1.1.1.1#RULES', '8.8.8.8#RULES']) List<String> nameserver,
     @Default([]) List<String> fallback,
-    @Default(['tls://223.6.6.6#DIRECT', 'https://doh.pub/dns-query#DIRECT'])
+    @Default([
+      'https://223.5.5.5/dns-query#DIRECT',
+      'https://doh.pub/dns-query#DIRECT',
+    ])
     @JsonKey(name: 'proxy-server-nameserver')
     List<String> proxyServerNameserver,
-    @Default([])
+    @Default([
+      'https://223.5.5.5/dns-query#DIRECT',
+      'https://doh.pub/dns-query#DIRECT',
+    ])
     @JsonKey(name: 'direct-nameserver')
     List<String> directNameserver,
-    @Default(false)
+    @Default(true)
     @JsonKey(name: 'direct-nameserver-follow-policy')
     bool directNameserverFollowPolicy,
     @Default(FallbackFilter())
     @JsonKey(name: 'fallback-filter')
     FallbackFilter fallbackFilter,
-    @Default(false)
-    @JsonKey(name: 'fallback-lazy-query')
-    bool fallbackLazyQuery,
+    @Default(true) @JsonKey(name: 'fallback-lazy-query') bool fallbackLazyQuery,
   }) = _Dns;
 
   factory Dns.fromJson(Map<String, Object?> json) => _$DnsFromJson(json);
 
   factory Dns.safeDnsFromJson(Map<String, Object?> json) {
     try {
-      return Dns.fromJson(_migrateLegacyGeoSite(json));
+      final dns = Dns.fromJson(_migrateLegacyGeoSite(json));
+      return dns.enhancedMode == DnsMode.hosts
+          ? dns.copyWith(enhancedMode: DnsMode.fakeIp)
+          : dns;
     } catch (_) {
       return const Dns();
     }
@@ -474,7 +463,8 @@ Map<String, Object?> _migrateLegacyGeoSite(Map<String, Object?> json) {
     ...json,
     if (migrateFilter)
       'fake-ip-filter': {
-        for (final item in filter) ...(_legacyFakeIpFilter[item] ?? [item]),
+        for (final item in filter)
+          ...(_legacyFakeIpFilter[item] ?? [item as String]),
       }.toList(),
     if (migratePolicy)
       'nameserver-policy': <String, Object?>{
@@ -710,16 +700,16 @@ List<Rule> _genRule(List<dynamic>? rules) {
   if (rules == null) {
     return [];
   }
-  return rules.map((item) => Rule.value(item)).toList();
+  return rules.map((item) => Rule.value(item as String)).toList();
 }
 
-List<RuleProvider> _genRuleProviders(Map json) {
+List<RuleProvider> _genRuleProviders(Map<dynamic, dynamic> json) {
   return json.entries
       .map((entry) => RuleProvider(name: entry.key.toString()))
       .toList();
 }
 
-List<SubRule> _genSubRules(Map json) {
+List<SubRule> _genSubRules(Map<dynamic, dynamic> json) {
   return json.entries
       .map((entry) => SubRule(name: entry.key.toString()))
       .toList();
@@ -729,6 +719,7 @@ List<SubRule> _genSubRules(Map json) {
 abstract class ClashConfigSnippet with _$ClashConfigSnippet {
   const factory ClashConfigSnippet({
     @Default([]) @JsonKey(name: 'proxy-groups') List<ProxyGroup> proxyGroups,
+    @Default([]) List<String> proxies,
     @JsonKey(fromJson: _genRule, name: 'rules') @Default([]) List<Rule> rule,
     @JsonKey(name: 'rule-providers', fromJson: _genRuleProviders)
     @Default([])
@@ -750,6 +741,11 @@ extension ClashConfigExt on ClashConfig {
     redirPort,
     tproxyPort,
   }.where((port) => port > 0).join('/');
+
+  String get externalControllerAddress =>
+      externalController == ExternalControllerStatus.open
+      ? '127.0.0.1:$externalControllerPort'
+      : '';
 }
 
 @freezed
@@ -802,9 +798,10 @@ abstract class ClashConfig with _$ClashConfig {
     @Default(ExternalControllerStatus.close)
     @JsonKey(name: 'external-controller')
     ExternalControllerStatus externalController,
+    @Default(defaultExternalControllerPort)
+    @JsonKey(name: 'external-controller-port')
+    int externalControllerPort,
     String? secret,
-    @JsonKey(name: 'external-ui-name') String? externalUiName,
-    @JsonKey(name: 'external-ui-url') String? externalUiUrl,
     @Default({}) HostsMap hosts,
   }) = _ClashConfig;
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:bett_box/common/common.dart';
 import 'package:bett_box/state.dart';
@@ -8,8 +9,10 @@ import 'package:flutter/services.dart';
 import '../clash/core.dart';
 import '../clash/ohos.dart';
 
-typedef NativeEventCallback =
-    Future<void> Function(String method, dynamic arguments);
+typedef NativeEventCallback = Future<void> Function(
+  String method,
+  dynamic arguments,
+);
 
 class Service {
   static final Service _instance = Service._internal();
@@ -47,9 +50,23 @@ class Service {
     _nativeEventCallbacks.remove(callback);
   }
 
-  Future<bool?> init() => methodChannel.invokeMethod<bool>('init');
+  Future<bool?> requestNotificationsPermission() =>
+      methodChannel.invokeMethod<bool>('requestNotificationsPermission');
 
-  Future<bool?> destroy() => methodChannel.invokeMethod<bool>('destroy');
+  Future<bool?> syncColdStart(
+    String data, {
+    String? scriptProfile,
+    String? scriptPath,
+  }) {
+    return methodChannel.invokeMethod<bool>('syncColdStart', {
+      'data': data,
+      'scriptProfile': scriptProfile,
+      'scriptPath': scriptPath,
+    });
+  }
+
+  Future<bool?> coldStartReady() =>
+      methodChannel.invokeMethod<bool>('coldStartReady');
 
   /// 启动中的 VPN 请求：并发/重复点击时复用同一次结果。
   ///
@@ -79,11 +96,15 @@ class Service {
     final options = await clashCore.getAndroidVpnOptions();
     String sockPath = '';
     if (system.isOhos) {
-      final stamp = DateTime.now().millisecondsSinceEpoch;
+      final rng = Random.secure();
+      final token = List.generate(
+        16,
+        (_) => rng.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ).join();
       // 只用抽象命名空间 socket（@name，无文件 inode）：
       // 真机实测 release 下 VPN 扩展处于隔离 SELinux 域，文件型 socket 的
       // connect 一律 EACCES(-13)，只有抽象 socket 能完成 TUN fd 交接。
-      sockPath = '@bettbox_tun_$stamp';
+      sockPath = '@bettbox_tun_$token';
       final ret = ClashOhosLib().listenTunBridge(sockPath);
       commonPrint.log('listenTunBridge($sockPath) ret=$ret');
       if (ret != 0) {
@@ -156,11 +177,6 @@ class Service {
   Future<String?> getCurrentDns() =>
       methodChannel.invokeMethod<String>('getCurrentDns');
 
-  Future<bool> isServiceEngineRunning() async {
-    return await methodChannel.invokeMethod<bool>('isServiceEngineRunning') ??
-        false;
-  }
-
   Future<bool> getStatus() async {
     return await methodChannel.invokeMethod<bool>('status') ?? false;
   }
@@ -194,9 +210,6 @@ class Service {
   }
 
   Future<bool?> resumeCore() => methodChannel.invokeMethod<bool>('resumeCore');
-
-  Future<bool?> reconnectIpc() =>
-      methodChannel.invokeMethod<bool>('reconnectIpc');
 }
 
 Service? get service =>

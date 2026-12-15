@@ -50,7 +50,8 @@ export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
 
     try {
       this.statusSubscriber = await commonEventManager.createSubscriber({
-        events: [EVENT_VPN_STOPPED]
+        events: [EVENT_VPN_STOPPED],
+        publisherBundleName: 'com.appshub.bettbox'
       });
       commonEventManager.subscribe(
         this.statusSubscriber,
@@ -169,7 +170,8 @@ export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
 
   private async startVpnInternal(configStr: string, sockPath: string): Promise<number> {
     const subscriber = await commonEventManager.createSubscriber({
-      events: [EVENT_VPN_TUN_CREATED, EVENT_VPN_START_FAILED]
+      events: [EVENT_VPN_TUN_CREATED, EVENT_VPN_START_FAILED],
+      publisherBundleName: 'com.appshub.bettbox'
     });
 
     const tunPromise = new Promise<number>((resolve, reject) => {

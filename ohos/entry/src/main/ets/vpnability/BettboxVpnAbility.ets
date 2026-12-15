@@ -168,6 +168,7 @@ export default class BettboxVpnAbility extends VpnExtensionAbility {
       }
 
       commonEventManager.publish(EVENT_VPN_TUN_CREATED, {
+        bundleName: 'com.appshub.bettbox',
         code: tunFd,
         data: tunFd.toString()
       }, (err: BusinessError | null) => {
@@ -369,6 +370,7 @@ export default class BettboxVpnAbility extends VpnExtensionAbility {
   /** 通知宿主启动失败（带上错误信息，Dart 侧据此提示并回滚连接状态） */
   private publishStartFailed(message: string): void {
     commonEventManager.publish(EVENT_VPN_START_FAILED, {
+      bundleName: 'com.appshub.bettbox',
       code: -1,
       data: message
     }, (err: BusinessError | null) => {
@@ -390,6 +392,7 @@ export default class BettboxVpnAbility extends VpnExtensionAbility {
       this.vpnConnection = null;
     }
     commonEventManager.publish(EVENT_VPN_STOPPED, {
+      bundleName: 'com.appshub.bettbox',
       code: 0,
       data: 'STOPPED'
     }, (err: BusinessError | null) => {});

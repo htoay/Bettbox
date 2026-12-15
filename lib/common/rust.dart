@@ -5,7 +5,14 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 Future<bool>? _rustLibReady;
 
-Future<bool> ensureRustLib() => _rustLibReady ??= _initRustLib();
+bool get isRustLibInitialized => isCodeForgeRustInitialized;
+
+Future<bool> ensureRustLib() {
+  if (isRustLibInitialized) {
+    return Future.value(true);
+  }
+  return _rustLibReady ??= _initRustLib();
+}
 
 Future<bool> _initRustLib() async {
   try {
@@ -20,7 +27,7 @@ Future<bool> _initRustLib() async {
     }
     return true;
   } catch (e) {
-    commonPrint.error('Failed to initialize RustLib: $e');
+    commonPrint.error('Init Rust library failed: $e');
     _rustLibReady = null;
     return false;
   }

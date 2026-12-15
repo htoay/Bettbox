@@ -15,17 +15,42 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:bett_box/providers/providers.dart';
 
 final _iconCache = <String, Uint8List?>{};
+final _iconDecodeSizes = <String, Set<int>>{};
 final _iconPending = <String, Future<Uint8List?>>{};
 const _maxIconCacheSize = 100;
+const _processIconSize = 38;
 Uint8List? _defaultIconCache;
 Future<Uint8List?>? _defaultIconFuture;
 
 void _addToIconCache(String key, Uint8List? value) {
   _iconCache.remove(key);
   while (_iconCache.length >= _maxIconCacheSize) {
-    final evicted = _iconCache.remove(_iconCache.keys.first);
+    final evictedKey = _iconCache.keys.first;
+    final evicted = _iconCache.remove(evictedKey);
+    final sizes = _iconDecodeSizes.remove(evictedKey);
     if (evicted != null) {
-      imageCache.evict(MemoryImage(evicted), includeLive: false);
+      final fallbackDpr =
+          WidgetsBinding
+              .instance
+              .platformDispatcher
+              .views
+              .firstOrNull
+              ?.devicePixelRatio ??
+          1.0;
+      final fallbackSize = (_processIconSize * fallbackDpr).ceil().clamp(
+        1,
+        512,
+      );
+      for (final size in sizes ?? {fallbackSize}) {
+        ResizeImage(
+              MemoryImage(evicted),
+              width: size,
+              height: size,
+              allowUpscaling: false,
+            )
+            .obtainKey(ImageConfiguration.empty)
+            .then((cacheKey) => imageCache.evict(cacheKey, includeLive: false));
+      }
     }
   }
   _iconCache[key] = value;
@@ -40,6 +65,7 @@ class TrackerInfoItem extends ConsumerWidget {
   final int count;
   final bool reversed;
   final bool showSpeed;
+  final bool dimmed;
 
   const TrackerInfoItem({
     super.key,
@@ -51,6 +77,7 @@ class TrackerInfoItem extends ConsumerWidget {
     required this.count,
     this.reversed = false,
     this.showSpeed = false,
+    this.dimmed = false,
   });
 
   static double get subTitleHeight {
@@ -69,13 +96,29 @@ class TrackerInfoItem extends ConsumerWidget {
 
   static ThemeData? _cachedBaseTheme;
   static ThemeData? _cachedItemTheme;
+  static ThemeData? _cachedDimmedItemTheme;
 
-  static ThemeData _getItemTheme(ThemeData baseTheme) {
-    if (identical(_cachedBaseTheme, baseTheme) && _cachedItemTheme != null) {
-      return _cachedItemTheme!;
+  static ThemeData _getItemTheme(ThemeData baseTheme, {bool dimmed = false}) {
+    if (!identical(_cachedBaseTheme, baseTheme)) {
+      _cachedBaseTheme = baseTheme;
+      _cachedItemTheme = null;
+      _cachedDimmedItemTheme = null;
     }
-    _cachedBaseTheme = baseTheme;
-    _cachedItemTheme = baseTheme.copyWith(
+    if (dimmed) {
+      return _cachedDimmedItemTheme ??= baseTheme.copyWith(
+        visualDensity: VisualDensity.compact,
+        canvasColor: baseTheme.colorScheme.onSurfaceVariant.withValues(
+          alpha: 0.08 * 0.6,
+        ),
+        chipTheme: baseTheme.chipTheme.copyWith(
+          side: BorderSide.none,
+          shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.all(Radius.circular(8)),
+          ),
+        ),
+      );
+    }
+    return _cachedItemTheme ??= baseTheme.copyWith(
       visualDensity: VisualDensity.compact,
       canvasColor: baseTheme.colorScheme.onSurfaceVariant.withValues(
         alpha: 0.08,
@@ -87,7 +130,6 @@ class TrackerInfoItem extends ConsumerWidget {
         ),
       ),
     );
-    return _cachedItemTheme!;
   }
 
   String _getSourceText(TrackerInfo trackerInfo) {
@@ -96,9 +138,8 @@ class TrackerInfoItem extends ConsumerWidget {
         : '';
     if (showSpeed) {
       final upSpeed = TrafficValue(value: trackerInfo.uploadSpeed).toString();
-      final downSpeed = TrafficValue(
-        value: trackerInfo.downloadSpeed,
-      ).toString();
+      final downSpeed = TrafficValue(value: trackerInfo.downloadSpeed)
+          .toString();
       return '$progress$upSpeed/s↑ $downSpeed/s↓';
     }
     final up = TrafficValue(value: trackerInfo.upload).toString();
@@ -110,11 +151,13 @@ class TrackerInfoItem extends ConsumerWidget {
   Widget build(BuildContext context, ref) {
     final value = ref.watch(
       patchClashConfigProvider.select(
-        // 上游 v1.19.5：去掉 isAndroid 门控（桌面端也支持进程图标）。
-        // 我方原先的 isMobile 门控是其子集（含 ohos），故直接采用上游写法。
-        (state) => state.findProcessMode == FindProcessMode.always,
+        // 上游 v1.19.9：只要未关闭进程查找就展示进程图标（含 ohos，无平台差异）。
+        (state) => state.findProcessMode != FindProcessMode.off,
       ),
     );
+    final alphaFactor = dimmed ? 0.6 : 1.0;
+    final onSurface = context.colorScheme.onSurface;
+    final onSurfaceVariant = context.colorScheme.onSurfaceVariant;
     final title = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -131,13 +174,16 @@ class TrackerInfoItem extends ConsumerWidget {
                 style: context.textTheme.bodyLarge?.copyWith(
                   fontSize: 15,
                   fontWeight: FontWeight.w500,
+                  color: dimmed
+                      ? onSurface.withValues(alpha: onSurface.a * 0.6)
+                      : null,
                 ),
               ),
             ),
             Text(
               trackerInfo.start.lastUpdateTimeDesc,
               style: context.textTheme.bodySmall?.copyWith(
-                color: context.colorScheme.onSurface.opacity60,
+                color: onSurface.withValues(alpha: 0.6 * alphaFactor),
               ),
             ),
           ],
@@ -149,14 +195,16 @@ class TrackerInfoItem extends ConsumerWidget {
           overflow: TextOverflow.ellipsis,
           style: context.textTheme.bodyMedium?.copyWith(
             fontSize: 12.5,
-            color: context.colorScheme.onSurfaceVariant.opacity80,
+            color: onSurfaceVariant.withValues(alpha: 0.8 * alphaFactor),
           ),
         ),
       ],
     );
     final chains = trackerInfo.chains;
     final labelStyle = context.textTheme.bodySmall?.copyWith(
-      color: context.colorScheme.onSurfaceVariant,
+      color: dimmed
+          ? onSurfaceVariant.withValues(alpha: onSurfaceVariant.a * 0.6)
+          : onSurfaceVariant,
     );
     final subTitle = SizedBox(
       height: subTitleHeight,
@@ -170,7 +218,7 @@ class TrackerInfoItem extends ConsumerWidget {
               scrollDirection: Axis.horizontal,
               physics: const ClampingScrollPhysics(),
               child: Theme(
-                data: _getItemTheme(Theme.of(context)),
+                data: _getItemTheme(Theme.of(context), dimmed: dimmed),
                 child: Row(
                   spacing: 6,
                   children: [
@@ -198,6 +246,7 @@ class TrackerInfoItem extends ConsumerWidget {
             path: trackerInfo.metadata.processPath,
             port: trackerInfo.metadata.destinationPort,
             onClick: onClickKeyword,
+            dimmed: dimmed,
           )
         : null;
     final listItem = InkWell(
@@ -294,6 +343,7 @@ class ConnectionProcessIcon extends StatefulWidget {
   final String path;
   final String port;
   final Function(String)? onClick;
+  final bool dimmed;
 
   const ConnectionProcessIcon({
     super.key,
@@ -301,6 +351,7 @@ class ConnectionProcessIcon extends StatefulWidget {
     required this.path,
     required this.port,
     this.onClick,
+    this.dimmed = false,
   });
 
   @override
@@ -335,9 +386,12 @@ class _ConnectionProcessIconState extends State<ConnectionProcessIcon> {
 
   @override
   Widget build(BuildContext context) {
-    final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
-    final cacheSize = (38 * devicePixelRatio).ceil();
-
+    final cacheKey = _cacheKey;
+    final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
+    final decodeSize = (_processIconSize * dpr).ceil().clamp(1, 512);
+    if (cacheKey.isNotEmpty) {
+      (_iconDecodeSizes[cacheKey] ??= {}).add(decodeSize);
+    }
     return RepaintBoundary(
       child: GestureDetector(
         onTap: () {
@@ -345,53 +399,59 @@ class _ConnectionProcessIconState extends State<ConnectionProcessIcon> {
           widget.onClick?.call(widget.process);
         },
         child: Container(
-          width: 38,
-          height: 38,
+          width: _processIconSize.toDouble(),
+          height: _processIconSize.toDouble(),
           alignment: Alignment.center,
           child: FutureBuilder<Uint8List?>(
-            initialData: _iconCache[_cacheKey],
+            initialData: cacheKey.isEmpty
+                ? (system.isDesktop ? null : _defaultIconCache)
+                : _iconCache[cacheKey],
             future: _iconFuture,
             builder: (context, snapshot) {
               final iconBytes = snapshot.data;
               if (iconBytes == null) {
                 if (system.isDesktop &&
                     snapshot.connectionState == ConnectionState.done) {
+                  final onSurfaceVariant = context.colorScheme.onSurfaceVariant;
+                  final alphaFactor = widget.dimmed ? 0.6 : 1.0;
                   return DecoratedBox(
                     decoration: BoxDecoration(
-                      color: context.colorScheme.onSurfaceVariant.opacity10,
+                      color: onSurfaceVariant.withAlpha(
+                        (15 * alphaFactor).round(),
+                      ),
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: SizedBox(
-                      width: 38,
-                      height: 38,
-                      child: Icon(
+                      width: _processIconSize.toDouble(),
+                      height: _processIconSize.toDouble(),
+                      child: AppIcon(
                         _fallbackIcon,
                         size: 22,
-                        color: context.colorScheme.onSurfaceVariant.opacity80,
+                        color: onSurfaceVariant.withValues(
+                          alpha: 0.8 * alphaFactor,
+                        ),
                       ),
                     ),
                   );
                 }
-                return const SizedBox(width: 38, height: 38);
-              }
-              if (system.isDesktop) {
-                return Image.memory(
-                  iconBytes,
-                  width: 38,
-                  height: 38,
-                  filterQuality: FilterQuality.medium,
-                  gaplessPlayback: true,
+                return SizedBox(
+                  width: _processIconSize.toDouble(),
+                  height: _processIconSize.toDouble(),
                 );
               }
               return Image(
                 image: ResizeImage(
                   MemoryImage(iconBytes),
-                  width: cacheSize,
-                  height: cacheSize,
+                  width: decodeSize,
+                  height: decodeSize,
                   allowUpscaling: false,
                 ),
-                width: 38,
-                height: 38,
+                width: _processIconSize.toDouble(),
+                height: _processIconSize.toDouble(),
+                opacity: widget.dimmed
+                    ? const AlwaysStoppedAnimation<double>(0.6)
+                    : null,
+                filterQuality: FilterQuality.medium,
                 gaplessPlayback: true,
               );
             },
@@ -402,7 +462,8 @@ class _ConnectionProcessIconState extends State<ConnectionProcessIcon> {
   }
 }
 
-class TrackerInfoDetailView extends ConsumerWidget {
+class TrackerInfoDetailView extends ConsumerWidget
+    with WallpaperConnectionsTarget {
   final TrackerInfo trackerInfo;
   final String detailTitle;
 
@@ -513,7 +574,7 @@ class TrackerInfoDetailView extends ConsumerWidget {
     void open(Widget page) => BaseNavigator.push(context, page);
     Widget chip(IconData icon, String label, Widget Function() page) =>
         CommonChip(
-          avatar: Icon(icon, size: 16, color: context.colorScheme.primary),
+          avatar: AppIcon(icon, size: 16, color: context.colorScheme.primary),
           label: label,
           onPressed: () => open(page()),
         );
@@ -525,6 +586,16 @@ class TrackerInfoDetailView extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.only(right: 8),
             child: Text(appLocalizations.toolbox),
+          ),
+          CommonChip(
+            avatar: AppIcon(
+              Icons.rule_rounded,
+              size: 16,
+              color: context.colorScheme.primary,
+            ),
+            label: appLocalizations.addRule,
+            onPressed: () =>
+                globalState.appController.handleQuickAddRule(metadata),
           ),
           chip(
             Icons.route_rounded,
@@ -546,11 +617,12 @@ class TrackerInfoDetailView extends ConsumerWidget {
             appLocalizations.mrsLookup,
             () => MrsLookupPage(initialQuery: target),
           ),
-          chip(
-            Icons.travel_explore_rounded,
-            appLocalizations.ipLookup,
-            () => IpLookupPage(initialQuery: target),
-          ),
+          if (!isDomain)
+            chip(
+              Icons.travel_explore_rounded,
+              appLocalizations.ipLookup,
+              () => IpLookupPage(initialQuery: target),
+            ),
         ],
       ),
     );
@@ -596,7 +668,7 @@ class TrackerInfoDetailView extends ConsumerWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(
+                          AppIcon(
                             icon,
                             size: 14,
                             color: context.colorScheme.primary,
@@ -650,7 +722,7 @@ class TrackerInfoDetailView extends ConsumerWidget {
                   child: IconButton(
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.zero,
-                    icon: Icon(Icons.content_copy, size: 18),
+                    icon: AppIcon(Icons.content_copy, size: 18),
                     onPressed: () {},
                   ),
                 ),
@@ -869,9 +941,7 @@ class _RenderLeadingWrap extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, _LeadingWrapParentData>,
         RenderBoxContainerDefaultsMixin<RenderBox, _LeadingWrapParentData> {
-  _RenderLeadingWrap({required double spacing, required double runSpacing})
-    : _spacing = spacing,
-      _runSpacing = runSpacing;
+  _RenderLeadingWrap({required this._spacing, required this._runSpacing});
 
   double _spacing;
   double _runSpacing;

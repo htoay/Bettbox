@@ -15,9 +15,11 @@ import android.text.Spanned
 import android.text.style.RelativeSizeSpan
 import androidx.core.app.NotificationCompat
 import com.appshub.bettbox.GlobalState
+import com.appshub.bettbox.RunState
 import com.appshub.bettbox.R
 import com.appshub.bettbox.core.Core
 import com.appshub.bettbox.models.VpnOptions
+import com.appshub.bettbox.plugins.VpnPlugin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,13 +50,16 @@ class BettboxService : Service(), BaseServiceInterface {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
-                        GlobalState.getCurrentVPNPlugin()?.notifyScreenStateChanged(false)
+                        VpnPlugin.notifyScreenStateChanged(false)
+                        VpnPlugin.updateSpeedTicker(false)
                         return
                     }
                     Intent.ACTION_SCREEN_ON -> {
-                        GlobalState.getCurrentVPNPlugin()?.notifyScreenStateChanged(true)
+                        VpnPlugin.notifyScreenStateChanged(true)
+                        VpnPlugin.updateSpeedTicker(true)
                     }
                 }
+                if (GlobalState.currentRunState != RunState.START && !GlobalState.isSmartStopped) return
                 lastNotificationText = null
                 resetNotificationBuilder()
                 CoroutineScope(Dispatchers.Main).launch {
@@ -67,12 +72,16 @@ class BettboxService : Service(), BaseServiceInterface {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
         }
-        registerReceiver(screenReceiver, filter, if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Context.RECEIVER_NOT_EXPORTED else 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenReceiver, filter)
+        }
 
         fairMemoryHelper.register(
             context = this,
             onTrim = {
-                GlobalState.getCurrentVPNPlugin()?.requestGc()
+                VpnPlugin.requestGc()
                 Core.purge(all = true)
             },
             onKill = { /* system will kill process; service has no extra state to save */ }
@@ -200,7 +209,7 @@ class BettboxService : Service(), BaseServiceInterface {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level == 10 || level == 15 || level >= 40) {
-            GlobalState.getCurrentVPNPlugin()?.requestGc()
+            VpnPlugin.requestGc()
             GlobalState.notifyLowMemory()
             Core.purge(all = false)
         }

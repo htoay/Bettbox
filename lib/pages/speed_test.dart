@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -91,23 +92,91 @@ double speedGaugeFraction(double bps) {
   return 1;
 }
 
-double _computePeak(
-  List<(double, double)> download,
-  List<(double, double)> upload,
-) {
+({double peak, double avg}) _computeSeriesStats(List<(double, double)> points) {
+  if (points.isEmpty) return (peak: 0.0, avg: 0.0);
   var peak = 0.0;
-  for (var i = 0; i < download.length; i++) {
-    final v = download[i].$2;
+  var sum = 0.0;
+  for (var i = 0; i < points.length; i++) {
+    final v = points[i].$2;
     if (v > peak) peak = v;
+    sum += v;
   }
-  for (var i = 0; i < upload.length; i++) {
-    final v = upload[i].$2;
-    if (v > peak) peak = v;
-  }
-  return peak;
+  return (peak: peak, avg: sum / points.length);
 }
 
-class SpeedTestPage extends ConsumerStatefulWidget {
+List<(double, double)> smoothThroughputPoints(
+  List<(double, double)> points, {
+  int maxPoints = 40,
+}) {
+  final len = points.length;
+  if (len < 2) return const [];
+
+  final firstX = points.first.$1.clamp(0.0, 1.0);
+  final lastX = points.last.$1.clamp(0.0, 1.0);
+  final span = lastX - firstX;
+  if (span <= 1e-6) return const [];
+
+  final sampled = <(double, double)>[];
+  if (len <= maxPoints) {
+    final minStep = span * 0.012;
+    sampled.add((firstX, max(0.0, points.first.$2)));
+    for (var i = 1; i < len - 1; i++) {
+      final x = points[i].$1.clamp(0.0, 1.0);
+      final y = max(0.0, points[i].$2);
+      if (x - sampled.last.$1 < minStep || x >= lastX - 1e-6) continue;
+      sampled.add((x, y));
+    }
+    if (lastX > sampled.last.$1 + 1e-6) {
+      sampled.add((lastX, max(0.0, points.last.$2)));
+    } else {
+      sampled[sampled.length - 1] = (lastX, max(0.0, points.last.$2));
+    }
+  } else {
+    final bucketCount = max(2, maxPoints - 2);
+    final sumX = List<double>.filled(bucketCount, 0.0);
+    final sumY = List<double>.filled(bucketCount, 0.0);
+    final counts = List<int>.filled(bucketCount, 0);
+
+    for (var i = 1; i < len - 1; i++) {
+      final x = points[i].$1.clamp(0.0, 1.0);
+      final y = max(0.0, points[i].$2);
+      final norm = ((x - firstX) / span).clamp(0.0, 0.999999);
+      final bucket = (norm * bucketCount).floor();
+      sumX[bucket] += x;
+      sumY[bucket] += y;
+      counts[bucket]++;
+    }
+
+    sampled.add((firstX, max(0.0, points.first.$2)));
+    for (var i = 0; i < bucketCount; i++) {
+      final count = counts[i];
+      if (count == 0) continue;
+      final bx = sumX[i] / count;
+      if (bx <= sampled.last.$1 + 1e-6 || bx >= lastX - 1e-6) continue;
+      sampled.add((bx, sumY[i] / count));
+    }
+    if (lastX > sampled.last.$1 + 1e-6) {
+      sampled.add((lastX, max(0.0, points.last.$2)));
+    } else {
+      sampled[sampled.length - 1] = (lastX, max(0.0, points.last.$2));
+    }
+  }
+
+  final n = sampled.length;
+  if (n < 3) return sampled;
+
+  final smoothed = List<(double, double)>.filled(n, (0.0, 0.0));
+  smoothed[0] = sampled[0];
+  smoothed[n - 1] = sampled[n - 1];
+  for (var i = 1; i < n - 1; i++) {
+    final y =
+        sampled[i - 1].$2 * 0.2 + sampled[i].$2 * 0.6 + sampled[i + 1].$2 * 0.2;
+    smoothed[i] = (sampled[i].$1, max(0.0, y));
+  }
+  return smoothed;
+}
+
+class SpeedTestPage extends ConsumerStatefulWidget with WallpaperToolsTarget {
   final String initialProxy;
   final SheetType type;
 
@@ -126,6 +195,7 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
   late final AnimationController _intro;
   late final Animation<double> _introSweep;
   late final AnimationController _spinner;
+  late final VoidCallback _cancelIntro;
   SpeedTestSettings _settings = const SpeedTestSettings();
   late String _proxy = widget.initialProxy;
   SpeedTestState? _state;
@@ -169,7 +239,9 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
     _intro.addStatusListener((_) {
       if (mounted) setState(() {});
     });
-    _intro.forward();
+    _cancelIntro = whenRouteEntered(context, () {
+      if (!_testing) _intro.forward();
+    });
     _load();
   }
 
@@ -179,6 +251,7 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
     if (_testing || _probing) {
       clashCore.cancelSpeedTest();
     }
+    _cancelIntro();
     _intro.dispose();
     _spinner.dispose();
     super.dispose();
@@ -193,7 +266,7 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
       _settings = data.settings.normalized;
       _records = data.records;
     });
-    _runProbe();
+    unawaited(_runProbe());
   }
 
   List<Group> _groups() => ref.read(currentGroupsStateProvider).value;
@@ -215,7 +288,8 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
 
   Future<String?> _resolveSystemDnsFallback() async {
     try {
-      final addresses = await InternetAddress.lookup('mensura.cdn-apple.com');
+      final addresses = await InternetAddress.lookup('mensura.cdn-apple.com')
+          .timeout(const Duration(seconds: 3));
       for (final addr in addresses) {
         if (utils.classifyIp(addr.address) == IpCategory.public) {
           return addr.address;
@@ -223,9 +297,11 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
       }
     } catch (_) {}
     try {
-      final response = await request.getTextResponseForUrl(
-        'https://223.5.5.5/resolve?name=mensura.cdn-apple.com&type=A',
-      );
+      final response = await request
+          .getTextResponseForUrl(
+            'https://223.5.5.5/resolve?name=mensura.cdn-apple.com&type=A',
+          )
+          .timeout(const Duration(seconds: 5));
       final body = response.data;
       final json = body is Map
           ? body as Map<String, dynamic>
@@ -293,12 +369,20 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
       _probing = true;
       _probe = null;
     });
-    final result = await clashCore.probeSpeedTest(
-      settings: _settings,
-      proxy: _requestProxy(),
-    );
-    if (!mounted || serial != _probeSerial) return;
-    final refined = await _refineAppleServer(result);
+    SpeedTestState? refined;
+    try {
+      final result = await clashCore.probeSpeedTest(
+        settings: _settings,
+        proxy: _requestProxy(),
+      );
+      if (!mounted || serial != _probeSerial) return;
+      refined = await _refineAppleServer(result);
+    } catch (_) {
+      refined = SpeedTestState(
+        provider: _settings.provider,
+        error: 'unavailable',
+      );
+    }
     if (!mounted || serial != _probeSerial) return;
     setState(() {
       _probing = false;
@@ -426,7 +510,7 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
       _proxy = result;
       _state = null;
     });
-    _runProbe();
+    unawaited(_runProbe());
   }
 
   Future<void> _openSettings() async {
@@ -512,12 +596,12 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
       IconButton(
         tooltip: appLocalizations.speedTestHistory,
         onPressed: _openHistory,
-        icon: const Icon(Icons.history_rounded),
+        icon: const AppIcon(Icons.history_rounded),
       ),
       IconButton(
         tooltip: appLocalizations.speedTestSettings,
         onPressed: _testing ? null : _openSettings,
-        icon: const Icon(Icons.settings_outlined),
+        icon: const AppIcon(Icons.settings_outlined),
       ),
     ];
     final body = LayoutBuilder(
@@ -644,7 +728,7 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
     if (!mounted) return;
     final info = res?.data ?? fallback;
     if (info == null || info.ip.isEmpty) return;
-    showIpDetailDialog(context, info.ip, preloaded: info);
+    unawaited(showIpDetailDialog(context, info.ip, preloaded: info));
   }
 
   VoidCallback? _exitInfoAction(SpeedTestState? state) {
@@ -658,26 +742,18 @@ class _SpeedTestPageState extends ConsumerState<SpeedTestPage>
 
 class _SectionTitle extends StatelessWidget {
   final String title;
-  final Widget? trailing;
 
-  const _SectionTitle(this.title, {this.trailing});
+  const _SectionTitle(this.title);
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              title,
-              style: context.textTheme.titleSmall?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          ?trailing,
-        ],
+      child: Text(
+        title,
+        style: context.textTheme.titleSmall?.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
       ),
     );
   }
@@ -821,7 +897,7 @@ class _ProviderSelector extends StatelessWidget {
         return IconButton(
           tooltip: _providerName(value),
           onPressed: enabled ? () => open(offset: const Offset(0, 20)) : null,
-          icon: const Icon(Icons.speed_rounded),
+          icon: const AppIcon(Icons.speed_rounded),
         );
       },
       popup: CommonPopupMenu(
@@ -896,7 +972,9 @@ class _StartButton extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  testing ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                  context.resolveIcon(
+                    testing ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                  ),
                   size: (isCompact ? 18.0 : 20.0) * scale,
                 ),
                 SizedBox(width: (6 * scale).roundToDouble()),
@@ -1054,11 +1132,13 @@ class _SpeedGauge extends StatelessWidget {
                                             up: isUpload,
                                           ),
                                         )
-                                      : Icon(
-                                          isUpload
-                                              ? Icons.arrow_circle_up_outlined
-                                              : Icons
-                                                    .arrow_circle_down_outlined,
+                                      : AppIcon(
+                                          context.resolveIcon(
+                                            isUpload
+                                                ? Icons.arrow_circle_up_outlined
+                                                : Icons
+                                                      .arrow_circle_down_outlined,
+                                          ),
                                           key: ValueKey((isUpload, false)),
                                           size: iconSize,
                                           color: color,
@@ -1494,7 +1574,11 @@ class _SpeedTile extends StatelessWidget {
               color: color.withValues(alpha: 0.14),
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, size: 14 * scale, color: color),
+            child: Icon(
+              context.resolveIcon(icon),
+              size: 14 * scale,
+              color: color,
+            ),
           ),
           SizedBox(width: (7 * scale).roundToDouble()),
           Expanded(
@@ -1665,7 +1749,7 @@ class _OutboundCard extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              icon,
+                              context.resolveIcon(icon),
                               size: 14,
                               color: colorScheme.onSurfaceVariant,
                             ),
@@ -1703,7 +1787,7 @@ class _OutboundCard extends StatelessWidget {
             Padding(
               padding: const EdgeInsetsDirectional.only(start: 6),
               child: Icon(
-                Icons.unfold_more_rounded,
+                context.resolveIcon(Icons.unfold_more_rounded),
                 size: 20,
                 color: enabled
                     ? colorScheme.onSurfaceVariant
@@ -1729,29 +1813,20 @@ class _ChartCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = context.colorScheme;
+    final phase = state?.phase;
     return ToolSurface(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _SectionTitle(
-            appLocalizations.speedTestRealtime,
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ChartLegend(
-                  color: colorScheme.primary,
-                  label: appLocalizations.download,
-                ),
-                const SizedBox(width: 12),
-                ChartLegend(
-                  color: colorScheme.tertiary,
-                  label: appLocalizations.upload,
-                ),
-              ],
-            ),
+          _SectionTitle(appLocalizations.speedTestRealtime),
+          ThroughputChart(
+            download: download,
+            upload: upload,
+            downloadLabel: appLocalizations.download,
+            uploadLabel: appLocalizations.upload,
+            downloadActive: phase == SpeedTestPhase.download,
+            uploadActive: phase == SpeedTestPhase.upload,
           ),
-          ThroughputChart(download: download, upload: upload),
         ],
       ),
     );
@@ -1761,291 +1836,314 @@ class _ChartCard extends StatelessWidget {
 class ThroughputChart extends StatelessWidget {
   final List<(double, double)> download;
   final List<(double, double)> upload;
-  final double height;
+  final String? downloadLabel;
+  final String? uploadLabel;
+  final bool showDownload;
+  final bool showUpload;
+  final bool downloadActive;
+  final bool uploadActive;
+  final double laneHeight;
 
   const ThroughputChart({
     super.key,
     required this.download,
     required this.upload,
-    this.height = 140,
+    this.downloadLabel,
+    this.uploadLabel,
+    this.showDownload = true,
+    this.showUpload = true,
+    this.downloadActive = false,
+    this.uploadActive = false,
+    this.laneHeight = 64,
   });
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
-    final peak = _computePeak(download, upload);
-    return SizedBox(
-      height: height,
-      child: CustomPaint(
-        painter: _ThroughputPainter(
-          download: download,
-          upload: upload,
-          downloadColor: colorScheme.primary,
-          uploadColor: colorScheme.tertiary,
-          gridColor: colorScheme.outlineVariant.withValues(alpha: 0.5),
+    final lanes = <Widget>[
+      if (showDownload)
+        _ThroughputLane(
+          label: downloadLabel ?? appLocalizations.download,
+          color: colorScheme.primary,
+          points: download,
+          height: laneHeight,
+          active: downloadActive,
         ),
-        child: Align(
-          alignment: AlignmentDirectional.topEnd,
-          child: peak > 0
-              ? Text(
-                  '${formatSpeedValue(peak)} ${formatSpeedUnit(peak)}',
-                  style: context.textTheme.labelSmall?.copyWith(
-                    color: colorScheme.outline,
+      if (showUpload)
+        _ThroughputLane(
+          label: uploadLabel ?? appLocalizations.upload,
+          color: colorScheme.tertiary,
+          points: upload,
+          height: laneHeight,
+          active: uploadActive,
+        ),
+    ];
+    if (lanes.isEmpty) return const SizedBox.shrink();
+    if (lanes.length == 1) return lanes.first;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [lanes[0], const SizedBox(height: 8), lanes[1]],
+    );
+  }
+}
+
+class _ThroughputLane extends StatelessWidget {
+  final String label;
+  final Color color;
+  final List<(double, double)> points;
+  final double height;
+  final bool active;
+
+  const _ThroughputLane({
+    required this.label,
+    required this.color,
+    required this.points,
+    required this.height,
+    required this.active,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = context.colorScheme;
+    final isDark = colorScheme.brightness == Brightness.dark;
+    final stats = _computeSeriesStats(points);
+    final peak = stats.peak;
+    final avg = stats.avg;
+    final labelStyle = context.textTheme.labelSmall?.copyWith(
+      color: colorScheme.onSurfaceVariant,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+
+    Widget metrics;
+    if (peak > 0) {
+      final peakVal = formatSpeedValue(peak);
+      final peakUnit = formatSpeedUnit(peak);
+      final showAvg = points.length >= 3 && avg > 0;
+      final avgVal = showAvg ? formatSpeedValue(avg) : '';
+      final avgUnit = showAvg ? formatSpeedUnit(avg) : '';
+      metrics = FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: AlignmentDirectional.centerEnd,
+        child: Text.rich(
+          TextSpan(
+            style: labelStyle,
+            children: [
+              if (showAvg) ...[
+                TextSpan(text: '${appLocalizations.speedTestAverage} '),
+                TextSpan(
+                  text: avgUnit == peakUnit ? avgVal : '$avgVal $avgUnit',
+                  style: labelStyle?.copyWith(
+                    color: colorScheme.onSurface.withValues(alpha: 0.78),
+                    fontWeight: FontWeight.w500,
                   ),
-                )
-              : null,
+                ),
+                const TextSpan(text: '  ·  '),
+              ],
+              TextSpan(text: '${appLocalizations.speedTestPeak} '),
+              TextSpan(
+                text: peakVal,
+                style: labelStyle?.copyWith(
+                  color: colorScheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              TextSpan(text: ' $peakUnit'),
+            ],
+          ),
+          maxLines: 1,
         ),
+      );
+    } else {
+      metrics = Text('—', style: labelStyle);
+    }
+
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 260),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: BoxDecoration(
+        color: colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: active
+              ? color.withValues(alpha: 0.42)
+              : colorScheme.outlineVariant.withValues(
+                  alpha: isDark ? 0.24 : 0.36,
+                ),
+          width: active ? 1.2 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: context.textTheme.labelSmall?.copyWith(
+                  color: color,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: metrics,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            height: height,
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: _ThroughputLanePainter(
+                  points: points,
+                  peak: peak,
+                  avg: avg,
+                  color: color,
+                  gridColor: colorScheme.outlineVariant.withValues(
+                    alpha: isDark ? 0.22 : 0.35,
+                  ),
+                  isDark: isDark,
+                  active: active,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class ChartLegend extends StatelessWidget {
-  final Color color;
-  final String label;
-
-  const ChartLegend({super.key, required this.color, required this.label});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 4),
-        Text(
-          label,
-          style: context.textTheme.labelSmall?.copyWith(
-            color: context.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _ThroughputPainter extends CustomPainter {
-  static const int _maxRenderPoints = 64;
-
-  static final Path _uploadStrokePath = Path();
-  static final Path _uploadFillPath = Path();
-  static final Path _downloadStrokePath = Path();
-  static final Path _downloadFillPath = Path();
+class _ThroughputLanePainter extends CustomPainter {
+  static final Path _strokePath = Path();
+  static final Path _fillPath = Path();
 
   static final Paint _gridPaint = Paint()..strokeWidth = 1;
+  static final Paint _avgPaint = Paint()..strokeWidth = 1;
   static final Paint _fillPaint = Paint();
   static final Paint _strokePaint = Paint()
     ..style = PaintingStyle.stroke
-    ..strokeWidth = 2
+    ..strokeWidth = 2.0
+    ..strokeCap = StrokeCap.round
     ..strokeJoin = StrokeJoin.round;
+  static final Paint _dotPaint = Paint()..style = PaintingStyle.fill;
 
-  static final List<(double, double)> _sampleBuffer = List.filled(
-    _maxRenderPoints,
-    (0.0, 0.0),
-  );
-
-  static Size? _cachedSize;
-  static Color? _cachedDownloadColor;
-  static Color? _cachedUploadColor;
-  static ui.Shader? _downloadShader;
-  static ui.Shader? _uploadShader;
-
-  final List<(double, double)> download;
-  final List<(double, double)> upload;
-  final Color downloadColor;
-  final Color uploadColor;
+  final List<(double, double)> points;
+  final double peak;
+  final double avg;
+  final Color color;
   final Color gridColor;
+  final bool isDark;
+  final bool active;
 
-  _ThroughputPainter({
-    required this.download,
-    required this.upload,
-    required this.downloadColor,
-    required this.uploadColor,
+  _ThroughputLanePainter({
+    required this.points,
+    required this.peak,
+    required this.avg,
+    required this.color,
     required this.gridColor,
+    required this.isDark,
+    required this.active,
   });
 
-  static void _ensureShaders(
-    Size size,
-    Color downloadColor,
-    Color uploadColor,
-  ) {
-    final sizeChanged = _cachedSize != size;
-    if (sizeChanged ||
-        _cachedDownloadColor != downloadColor ||
-        _downloadShader == null) {
-      _downloadShader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          downloadColor.withValues(alpha: 0.28),
-          downloadColor.withValues(alpha: 0),
-        ],
-      ).createShader(Offset.zero & size);
-      _cachedDownloadColor = downloadColor;
-    }
-    if (sizeChanged ||
-        _cachedUploadColor != uploadColor ||
-        _uploadShader == null) {
-      _uploadShader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          uploadColor.withValues(alpha: 0.28),
-          uploadColor.withValues(alpha: 0),
-        ],
-      ).createShader(Offset.zero & size);
-      _cachedUploadColor = uploadColor;
-    }
-    _cachedSize = size;
-  }
-
-  static int _downsample(
-    List<(double, double)> points,
-    double width,
-    double scaleY,
-  ) {
-    final len = points.length;
-    if (len < 2) return 0;
-
-    if (len <= _maxRenderPoints) {
-      _sampleBuffer[0] = points[0];
-      var outCount = 1;
-      var prevX = points[0].$1.clamp(0.0, 1.0) * width;
-      var prevY = points[0].$2 * scaleY;
-      final lastIndex = len - 1;
-      for (var i = 1; i < lastIndex; i++) {
-        final pt = points[i];
-        final curX = pt.$1.clamp(0.0, 1.0) * width;
-        final curY = pt.$2 * scaleY;
-        if ((curX - prevX).abs() < 0.25 && (curY - prevY).abs() < 0.25) {
-          continue;
-        }
-        _sampleBuffer[outCount++] = pt;
-        prevX = curX;
-        prevY = curY;
-      }
-      _sampleBuffer[outCount++] = points[lastIndex];
-      return outCount;
-    }
-
-    var peakIndex = 0;
-    var peakValue = -1.0;
-    for (var i = 0; i < len; i++) {
-      final y = points[i].$2;
-      if (y > peakValue) {
-        peakValue = y;
-        peakIndex = i;
-      }
-    }
-
-    _sampleBuffer[0] = points[0];
-    final bucketCount = _maxRenderPoints - 2;
-    final bucketSize = (len - 2) / bucketCount;
-    var a = 0;
-
-    for (var i = 0; i < bucketCount; i++) {
-      final rangeStart = (i * bucketSize).floor() + 1;
-      final rangeEnd = min(((i + 1) * bucketSize).floor() + 1, len - 1);
-
-      if (peakIndex >= rangeStart && peakIndex < rangeEnd) {
-        _sampleBuffer[i + 1] = points[peakIndex];
-        a = peakIndex;
-        continue;
-      }
-
-      final avgStart = rangeEnd;
-      final avgEnd = min(((i + 2) * bucketSize).floor() + 1, len);
-      var avgX = 0.0;
-      var avgY = 0.0;
-      final avgLen = avgEnd - avgStart;
-      if (avgLen > 0) {
-        for (var j = avgStart; j < avgEnd; j++) {
-          final pt = points[j];
-          avgX += pt.$1;
-          avgY += pt.$2;
-        }
-        avgX /= avgLen;
-        avgY /= avgLen;
-      } else {
-        final last = points[len - 1];
-        avgX = last.$1;
-        avgY = last.$2;
-      }
-
-      final pointA = points[a];
-      final ax = pointA.$1;
-      final ay = pointA.$2;
-      var maxArea = -1.0;
-      var nextA = rangeStart;
-
-      for (var j = rangeStart; j < rangeEnd; j++) {
-        final pt = points[j];
-        final area = ((ax - avgX) * (pt.$2 - ay) - (ax - pt.$1) * (avgY - ay))
-            .abs();
-        if (area > maxArea) {
-          maxArea = area;
-          nextA = j;
-        }
-      }
-
-      _sampleBuffer[i + 1] = points[nextA];
-      a = nextA;
-    }
-
-    _sampleBuffer[_maxRenderPoints - 1] = points[len - 1];
-    return _maxRenderPoints;
-  }
-
-  static void _drawSeries(
+  static void _drawDashedLine(
     Canvas canvas,
-    Size size,
-    List<(double, double)> points,
-    double scaleY,
-    Color color,
-    ui.Shader shader,
-    Path strokePath,
-    Path fillPath,
+    Offset start,
+    Offset end,
+    Paint paint, {
+    required double dash,
+    required double gap,
+  }) {
+    final dx = end.dx - start.dx;
+    final dy = end.dy - start.dy;
+    final length = sqrt(dx * dx + dy * dy);
+    if (length <= 0) return;
+    final ux = dx / length;
+    final uy = dy / length;
+    var dist = 0.0;
+    while (dist < length) {
+      final next = min(dist + dash, length);
+      canvas.drawLine(
+        Offset(start.dx + ux * dist, start.dy + uy * dist),
+        Offset(start.dx + ux * next, start.dy + uy * next),
+        paint,
+      );
+      dist = next + gap;
+    }
+  }
+
+  static void _buildMonotoneSpline(
+    Path path,
+    List<double> px,
+    List<double> py,
+    double minY,
+    double maxY,
   ) {
-    final count = _downsample(points, size.width, scaleY);
-    if (count < 2) return;
+    final n = px.length;
+    if (n < 2) return;
 
-    strokePath.reset();
-    fillPath.reset();
-
-    final width = size.width;
-    final height = size.height;
-
-    final p0 = _sampleBuffer[0];
-    var prevX = p0.$1.clamp(0.0, 1.0) * width;
-    var prevY = height - p0.$2 * scaleY;
-    final firstX = prevX;
-
-    strokePath.moveTo(prevX, prevY);
-    for (var i = 1; i < count; i++) {
-      final pt = _sampleBuffer[i];
-      final curX = pt.$1.clamp(0.0, 1.0) * width;
-      final curY = height - pt.$2 * scaleY;
-      final midX = (prevX + curX) * 0.5;
-      strokePath.cubicTo(midX, prevY, midX, curY, curX, curY);
-      prevX = curX;
-      prevY = curY;
+    final dx = List<double>.filled(n - 1, 0.0);
+    final d = List<double>.filled(n - 1, 0.0);
+    for (var i = 0; i < n - 1; i++) {
+      final stepX = px[i + 1] - px[i];
+      dx[i] = stepX;
+      d[i] = stepX > 1e-6 ? (py[i + 1] - py[i]) / stepX : 0.0;
     }
 
-    fillPath
-      ..addPath(strokePath, Offset.zero)
-      ..lineTo(prevX, height)
-      ..lineTo(firstX, height)
-      ..close();
+    final m = List<double>.filled(n, 0.0);
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for (var i = 1; i < n - 1; i++) {
+      if (d[i - 1] * d[i] <= 0) {
+        m[i] = 0.0;
+      } else {
+        final w1 = 2 * dx[i] + dx[i - 1];
+        final w2 = dx[i] + 2 * dx[i - 1];
+        m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+      }
+    }
 
-    _fillPaint.shader = shader;
-    canvas.drawPath(fillPath, _fillPaint);
+    for (var i = 0; i < n - 1; i++) {
+      final slope = d[i];
+      if (slope.abs() <= 1e-9) {
+        m[i] = 0.0;
+        m[i + 1] = 0.0;
+      } else {
+        final a = m[i] / slope;
+        final b = m[i + 1] / slope;
+        final h = sqrt(a * a + b * b);
+        if (h > 3.0) {
+          final t = 3.0 / h;
+          m[i] = t * a * slope;
+          m[i + 1] = t * b * slope;
+        }
+      }
+    }
 
-    _strokePaint.color = color;
-    canvas.drawPath(strokePath, _strokePaint);
+    path.moveTo(px[0], py[0]);
+    for (var i = 0; i < n - 1; i++) {
+      final seg = dx[i] / 3.0;
+      final cp1y = (py[i] + m[i] * seg).clamp(minY, maxY);
+      final cp2y = (py[i + 1] - m[i + 1] * seg).clamp(minY, maxY);
+      path.cubicTo(
+        px[i] + seg,
+        cp1y,
+        px[i + 1] - seg,
+        cp2y,
+        px[i + 1],
+        py[i + 1],
+      );
+    }
   }
 
   static bool _seriesChanged(
@@ -2061,52 +2159,122 @@ class _ThroughputPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    final width = size.width;
+    final height = size.height;
+    if (width <= 0 || height <= 0) return;
+
     _gridPaint.color = gridColor;
-    final quarterHeight = size.height * 0.25;
-    for (var i = 1; i <= 3; i++) {
-      final y = quarterHeight * i;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), _gridPaint);
-    }
-
-    final peak = _computePeak(download, upload);
-    if (peak <= 0) return;
-
-    final scaleY = size.height / (peak * 1.15);
-    _ensureShaders(size, downloadColor, uploadColor);
-
-    if (upload.length >= 2) {
-      _drawSeries(
+    for (var r = 1; r <= 2; r++) {
+      final y = (height / 3.0) * r;
+      _drawDashedLine(
         canvas,
-        size,
-        upload,
-        scaleY,
-        uploadColor,
-        _uploadShader!,
-        _uploadStrokePath,
-        _uploadFillPath,
+        Offset(0, y),
+        Offset(width, y),
+        _gridPaint,
+        dash: 2,
+        gap: 3,
       );
     }
-    if (download.length >= 2) {
-      _drawSeries(
+    for (var c = 1; c <= 5; c++) {
+      final x = (width / 6.0) * c;
+      _drawDashedLine(
         canvas,
-        size,
-        download,
-        scaleY,
-        downloadColor,
-        _downloadShader!,
-        _downloadStrokePath,
-        _downloadFillPath,
+        Offset(x, 0),
+        Offset(x, height),
+        _gridPaint,
+        dash: 2,
+        gap: 3,
       );
     }
+
+    if (points.length < 2 || peak <= 0) return;
+
+    final prepared = smoothThroughputPoints(points);
+    if (prepared.length < 2) return;
+
+    var maxVal = peak;
+    for (var i = 0; i < prepared.length; i++) {
+      if (prepared[i].$2 > maxVal) maxVal = prepared[i].$2;
+    }
+    maxVal *= 1.16;
+
+    const padLeft = 3.0;
+    const padRight = 5.0;
+    const padTop = 6.0;
+    const padBottom = 2.0;
+    final drawW = max(1.0, width - padLeft - padRight);
+    final drawH = max(1.0, height - padTop - padBottom);
+
+    if (points.length >= 3 && avg > 0) {
+      final avgY = (height - padBottom - (avg / maxVal) * drawH).clamp(
+        padTop,
+        height - padBottom,
+      );
+      _avgPaint.color = color.withValues(alpha: isDark ? 0.45 : 0.38);
+      _drawDashedLine(
+        canvas,
+        Offset(0, avgY),
+        Offset(width, avgY),
+        _avgPaint,
+        dash: 3,
+        gap: 3,
+      );
+    }
+
+    final n = prepared.length;
+    final px = List<double>.filled(n, 0.0);
+    final py = List<double>.filled(n, 0.0);
+    var minY = height;
+    for (var i = 0; i < n; i++) {
+      final pt = prepared[i];
+      px[i] = padLeft + pt.$1 * drawW;
+      final y = (height - padBottom - (pt.$2 / maxVal) * drawH).clamp(
+        padTop * 0.5,
+        height - padBottom,
+      );
+      py[i] = y;
+      if (y < minY) minY = y;
+    }
+
+    _strokePath.reset();
+    _fillPath.reset();
+    _buildMonotoneSpline(_strokePath, px, py, padTop * 0.5, height - padBottom);
+
+    _fillPath
+      ..addPath(_strokePath, Offset.zero)
+      ..lineTo(px[n - 1], height)
+      ..lineTo(px[0], height)
+      ..close();
+
+    _fillPaint.shader = LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: [
+        color.withValues(alpha: isDark ? 0.30 : 0.22),
+        color.withValues(alpha: 0.01),
+      ],
+    ).createShader(Rect.fromLTRB(0, minY, width, height));
+    canvas.drawPath(_fillPath, _fillPaint);
+
+    _strokePaint.color = color;
+    canvas.drawPath(_strokePath, _strokePaint);
+
+    final lastOffset = Offset(px[n - 1], py[n - 1]);
+    _dotPaint.color = color.withValues(alpha: active ? 0.28 : 0.18);
+    canvas.drawCircle(lastOffset, 4.5, _dotPaint);
+    _dotPaint.color = color;
+    canvas.drawCircle(lastOffset, 2.2, _dotPaint);
   }
 
   @override
-  bool shouldRepaint(_ThroughputPainter oldDelegate) {
-    return _seriesChanged(oldDelegate.download, download) ||
-        _seriesChanged(oldDelegate.upload, upload) ||
-        oldDelegate.downloadColor != downloadColor ||
-        oldDelegate.uploadColor != uploadColor ||
-        oldDelegate.gridColor != gridColor;
+  bool shouldRepaint(_ThroughputLanePainter oldDelegate) {
+    return _seriesChanged(oldDelegate.points, points) ||
+        oldDelegate.peak != peak ||
+        oldDelegate.avg != avg ||
+        oldDelegate.color != color ||
+        oldDelegate.gridColor != gridColor ||
+        oldDelegate.isDark != isDark ||
+        oldDelegate.active != active;
   }
 }
 
@@ -2267,7 +2435,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
                             showDuration: const Duration(seconds: 5),
                             child: Padding(
                               padding: const EdgeInsets.all(4),
-                              child: Icon(
+                              child: AppIcon(
                                 Icons.info_outline_rounded,
                                 size: 15,
                                 color: context.colorScheme.outline,
@@ -2441,11 +2609,17 @@ class _OutboundPicker extends StatefulWidget {
   final String selected;
   final List<Group> groups;
   final bool batch;
+  final String? title;
+  final bool pickGroup;
+  final Set<String> excluded;
 
   const _OutboundPicker({
     required this.selected,
     required this.groups,
     this.batch = false,
+    this.title,
+    this.pickGroup = false,
+    this.excluded = const {},
   });
 
   @override
@@ -2453,22 +2627,27 @@ class _OutboundPicker extends StatefulWidget {
 }
 
 class _OutboundPickerState extends State<_OutboundPicker> {
-  late final Set<String> _expandedGroups = {
-    ...widget.groups
-        .where(
-          (group) =>
-              group.name == widget.selected ||
-              group.all.any((proxy) => proxy.name == widget.selected),
-        )
-        .map((group) => group.name),
-  };
+  late final Set<String> _expandedGroups = {?_initialGroup()};
+
+  String? _initialGroup() {
+    final selected = widget.selected;
+    final groups = widget.groups;
+    if (selected.isEmpty) return null;
+    if (groups.any((group) => group.name == selected)) return selected;
+    final owners = groups.where(
+      (group) => group.all.any((proxy) => proxy.name == selected),
+    );
+    return (owners.where((group) => group.now == selected).firstOrNull ??
+            owners.firstOrNull)
+        ?.name;
+  }
 
   void _select(String value) => Navigator.of(
     context,
   ).pop(widget.batch ? (scope: OutboundBatchScope.node, name: value) : value);
 
-  void _pickGroup(String name) =>
-      Navigator.of(context).pop((scope: OutboundBatchScope.group, name: name));
+  void _pickGroup(String name) => Navigator.of(context)
+      .pop(widget.batch ? (scope: OutboundBatchScope.group, name: name) : name);
 
   void _toggleGroup(String name) {
     setState(() {
@@ -2483,10 +2662,14 @@ class _OutboundPickerState extends State<_OutboundPicker> {
   @override
   Widget build(BuildContext context) {
     final batch = widget.batch;
+    final pickGroup = widget.pickGroup;
+    final nodesOnly = batch || pickGroup;
     return CommonDialog(
-      title: batch
-          ? appLocalizations.mediaBatchScope
-          : appLocalizations.speedTestOutbound,
+      title:
+          widget.title ??
+          (batch
+              ? appLocalizations.mediaBatchScope
+              : appLocalizations.speedTestPickNode),
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
       overrideScroll: true,
       child: ListView(
@@ -2499,11 +2682,11 @@ class _OutboundPickerState extends State<_OutboundPicker> {
               subtitle: appLocalizations.mediaBatchAllDesc,
               icon: Icons.done_all_rounded,
               isSelected: false,
-              onTap: () => Navigator.of(
-                context,
-              ).pop((scope: OutboundBatchScope.all, name: '')),
+              onTap: () =>
+                  Navigator.of(context)
+                      .pop((scope: OutboundBatchScope.all, name: '')),
             )
-          else
+          else if (!pickGroup)
             Row(
               children: [
                 Expanded(
@@ -2527,14 +2710,17 @@ class _OutboundPickerState extends State<_OutboundPicker> {
                 ),
               ],
             ),
-          const SizedBox(height: 12),
+          if (!pickGroup) const SizedBox(height: 12),
           for (final group in widget.groups) ...[
             _OutboundGroupCard(
               group: group,
               isExpanded: _expandedGroups.contains(group.name),
               isSelected: !batch && widget.selected == group.name,
               onToggle: () => _toggleGroup(group.name),
-              onPick: batch ? () => _pickGroup(group.name) : null,
+              onPick: nodesOnly ? () => _pickGroup(group.name) : null,
+              pickLabel: batch
+                  ? appLocalizations.mediaBatchGroup
+                  : appLocalizations.pick,
             ),
             if (_expandedGroups.contains(group.name)) ...[
               const SizedBox(height: 8),
@@ -2544,7 +2730,8 @@ class _OutboundPickerState extends State<_OutboundPicker> {
                     .where(
                       (p) =>
                           !_hiddenProxyTypes.contains(p.type) &&
-                          !(batch &&
+                          !widget.excluded.contains(p.name) &&
+                          !(nodesOnly &&
                               outboundBatchExcludedTypes.contains(p.type)),
                     )
                     .toList(),
@@ -2623,7 +2810,7 @@ class _QuickOutboundCard extends StatelessWidget {
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Icon(
-                          icon,
+                          context.resolveIcon(icon),
                           size: 19,
                           color: isSelected
                               ? colorScheme.primary
@@ -2684,8 +2871,8 @@ class _QuickOutboundCard extends StatelessWidget {
                     color: colorScheme.primary,
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(
-                    Icons.check_rounded,
+                  child: Icon(
+                    context.resolveIcon(Icons.check_rounded),
                     size: 11,
                     color: Colors.white,
                   ),
@@ -2704,12 +2891,14 @@ class _OutboundGroupCard extends ConsumerWidget {
   final bool isSelected;
   final VoidCallback onToggle;
   final VoidCallback? onPick;
+  final String pickLabel;
 
   const _OutboundGroupCard({
     required this.group,
     required this.isExpanded,
     required this.isSelected,
     required this.onToggle,
+    required this.pickLabel,
     this.onPick,
   });
 
@@ -2750,23 +2939,19 @@ class _OutboundGroupCard extends ConsumerWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 14),
                   child: Row(
                     children: [
-                      Container(
-                        width: 32,
-                        height: 32,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: colorScheme.surfaceContainerHigh,
-                          borderRadius: BorderRadius.circular(8),
+                      if (icon.isNotEmpty) ...[
+                        Container(
+                          width: 32,
+                          height: 32,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: colorScheme.surfaceContainerHigh,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: CommonTargetIcon(src: icon, size: 18),
                         ),
-                        child: icon.isNotEmpty
-                            ? CommonTargetIcon(src: icon, size: 18)
-                            : Icon(
-                                Icons.hub_outlined,
-                                size: 17,
-                                color: colorScheme.primary,
-                              ),
-                      ),
-                      const SizedBox(width: 12),
+                        const SizedBox(width: 12),
+                      ],
                       Expanded(
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -2811,14 +2996,16 @@ class _OutboundGroupCard extends ConsumerWidget {
                               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                               textStyle: textTheme.labelMedium,
                             ),
-                            child: Text(appLocalizations.mediaBatchGroup),
+                            child: Text(pickLabel),
                           ),
                         ),
                       AnimatedRotation(
                         turns: isExpanded ? 0.5 : 0,
                         duration: const Duration(milliseconds: 200),
                         child: Icon(
-                          Icons.keyboard_arrow_down_rounded,
+                          context.resolveIcon(
+                            Icons.keyboard_arrow_down_rounded,
+                          ),
                           size: 20,
                           color: colorScheme.onSurfaceVariant,
                         ),
@@ -2839,8 +3026,8 @@ class _OutboundGroupCard extends ConsumerWidget {
                     color: colorScheme.primary,
                     shape: BoxShape.circle,
                   ),
-                  child: const Icon(
-                    Icons.check_rounded,
+                  child: Icon(
+                    context.resolveIcon(Icons.check_rounded),
                     size: 11,
                     color: Colors.white,
                   ),
@@ -2968,7 +3155,7 @@ class _OutboundProxyCard extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Padding(
-                        padding: EdgeInsets.only(right: isSelected ? 12 : 0),
+                        padding: EdgeInsets.zero,
                         child: EmojiText(
                           proxy.name,
                           maxLines: 1,
@@ -3011,24 +3198,6 @@ class _OutboundProxyCard extends StatelessWidget {
                 ),
               ),
             ),
-            if (isSelected)
-              Positioned(
-                top: 5,
-                right: 5,
-                child: Container(
-                  width: 16,
-                  height: 16,
-                  decoration: BoxDecoration(
-                    color: colorScheme.primary,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.check_rounded,
-                    size: 11,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
           ],
         );
       },
@@ -3072,7 +3241,7 @@ class _HistorySheetState extends State<_HistorySheet> {
           IconButton(
             tooltip: appLocalizations.clear,
             onPressed: _clear,
-            icon: const Icon(Icons.delete_sweep_outlined),
+            icon: const AppIcon(Icons.delete_sweep_outlined),
           ),
       ],
       body: records.isEmpty
@@ -3085,7 +3254,7 @@ class _HistorySheetState extends State<_HistorySheet> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    Icons.history_toggle_off_rounded,
+                    context.resolveIcon(Icons.history_toggle_off_rounded),
                     size: 36,
                     color: context.colorScheme.outlineVariant,
                   ),
@@ -3159,9 +3328,8 @@ class _HistoryItem extends StatelessWidget {
         : record.proxy.isEmpty
         ? appLocalizations.speedTestFollowRules
         : record.proxy;
-    final time = DateTime.fromMillisecondsSinceEpoch(
-      record.time,
-    ).showFull.substring(5, 16);
+    final time = DateTime.fromMillisecondsSinceEpoch(record.time).showFull
+        .substring(5, 16);
     final valueStyle = context.textTheme.titleSmall?.copyWith(
       fontWeight: FontWeight.bold,
       fontFeatures: const [FontFeature.tabularFigures()],
@@ -3317,6 +3485,20 @@ Future<String?> showOutboundPicker({
   required List<Group> groups,
 }) => globalState.showAdaptiveSheet<String>(
   child: _OutboundPicker(selected: selected, groups: groups),
+);
+
+Future<String?> showFrontPicker({
+  required String selected,
+  required List<Group> groups,
+  required Set<String> excluded,
+}) => globalState.showAdaptiveSheet<String>(
+  child: _OutboundPicker(
+    selected: selected,
+    groups: groups,
+    title: appLocalizations.frontProxy,
+    pickGroup: true,
+    excluded: excluded,
+  ),
 );
 
 enum OutboundBatchScope { all, group, node }

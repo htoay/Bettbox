@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:bett_box/clash/core.dart';
@@ -9,6 +10,7 @@ import 'package:bett_box/plugins/app.dart';
 import 'package:bett_box/providers/providers.dart';
 import 'package:bett_box/state.dart';
 import 'package:bett_box/views/tools.dart';
+import 'package:bett_box/widgets/wallpaper.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -55,7 +57,10 @@ class _AppStateManagerState extends ConsumerState<AppStateManager>
       });
     });
     ref.listenManual(checkIpProvider, (prev, next) {
-      if (next.b && (prev?.a != next.a)) {
+      if (!next.b) return;
+      if (prev?.b == false) {
+        detectionState.startCheck(immediate: true, force: true);
+      } else if (prev?.a != next.a) {
         detectionState.startCheck();
       }
     });
@@ -80,6 +85,22 @@ class _AppStateManagerState extends ConsumerState<AppStateManager>
       if (!next.hasAddedOrChanged(prev)) return;
       globalState.appController.autoBackupDebounce();
     });
+    ref.listenManual(
+      nodesProvider,
+      (_, _) => globalState.appController.autoBackupDebounce(),
+    );
+    ref.listenManual(
+      nodesProvider.select((state) => jsonEncode(state.regionNodeNames)),
+      (_, _) => globalState.appController.generateAllBundles(),
+    );
+    ref.listenManual(scriptStateProvider, (_, _) {
+      globalState.appController.autoBackupDebounce();
+      globalState.appController.syncScriptBundles();
+    });
+    ref.listenManual(
+      managedSettingProvider,
+      (_, _) => globalState.appController.autoBackupDebounce(),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _updateDashboardRefreshState();
       detectionState.tryStartCheck();
@@ -115,7 +136,9 @@ class _AppStateManagerState extends ConsumerState<AppStateManager>
   Future<void> _updateDashboardRefreshState() async {
     final lifecycleState = WidgetsBinding.instance.lifecycleState;
     final isForeground =
-        lifecycleState == null || lifecycleState == AppLifecycleState.resumed;
+        lifecycleState == null ||
+        lifecycleState == AppLifecycleState.resumed ||
+        lifecycleState == AppLifecycleState.inactive;
     var isVisible = true;
     var isMinimized = false;
     if (system.isDesktop) {
@@ -182,14 +205,16 @@ class _AppStateManagerState extends ConsumerState<AppStateManager>
     final isBackgroundState =
         isLeaving &&
         (state == AppLifecycleState.paused ||
-            state == AppLifecycleState.hidden ||
-            (state == AppLifecycleState.inactive && !system.isDesktop));
+            state == AppLifecycleState.hidden);
 
+    final onProfiles = ref.read(currentPageLabelProvider) == PageLabel.profiles;
     if (isBackgroundState) {
+      if (onProfiles) ref.read(profilesSlideProvider.notifier).leave();
       _missedUpdateCheckTimer?.cancel();
-      globalState.appController.savePreferences();
+      unawaited(globalState.appController.savePreferences());
       await globalState.handleBackground();
     } else if (state == AppLifecycleState.resumed) {
+      if (onProfiles) ref.read(profilesSlideProvider.notifier).enter();
       globalState.handleForeground();
       render?.resume();
       await globalState.resumeForegroundUpdates();
@@ -202,7 +227,7 @@ class _AppStateManagerState extends ConsumerState<AppStateManager>
           await globalState.appController.updateGroups();
         }
       } catch (e) {
-        commonPrint.debug('foreground core refresh skipped: $e');
+        commonPrint.debug('Foreground refresh skipped: $e');
       }
 
       detectionState.checkOnForegroundResume();
@@ -210,12 +235,12 @@ class _AppStateManagerState extends ConsumerState<AppStateManager>
     }
     if (state == AppLifecycleState.resumed && system.isMobile) {
       final hidden = ref.read(appSettingProvider.select((s) => s.hidden));
-      app.updateExcludeFromRecents(hidden);
+      unawaited(app.updateExcludeFromRecents(hidden));
       SystemChrome.setSystemUIOverlayStyle(
         globalState.appState.systemUiOverlayStyle,
       );
     }
-    _updateDashboardRefreshState();
+    unawaited(_updateDashboardRefreshState());
   }
 
   @override
@@ -238,6 +263,8 @@ const double _sidebarHeaderHeight = 46.0;
 const double _sidebarItemHeight = 38.0;
 const double _sidebarIconSize = 21.0;
 const double _sidebarItemRadius = 10.0;
+const double _sidebarItemInset = 9.0;
+const double _sidebarMistScale = 3.4;
 const double _sidebarToggleTouchSlack = 12.0;
 
 class _SidebarToggleButton extends StatefulWidget {
@@ -566,6 +593,7 @@ class AppSidebarContainer extends ConsumerWidget {
     required bool isCollapsed,
     required double expandedWidth,
     required double leftInset,
+    required Color? color,
     required Widget child,
   }) {
     return AnimatedContainer(
@@ -573,7 +601,7 @@ class AppSidebarContainer extends ConsumerWidget {
       curve: _sidebarAnimCurve,
       width: (isCollapsed ? _sidebarCollapsedWidth : expandedWidth) + leftInset,
       child: ClipRect(
-        child: Material(color: Colors.transparent, child: child),
+        child: Material(color: color ?? Colors.transparent, child: child),
       ),
     );
   }
@@ -694,6 +722,17 @@ class AppSidebarContainer extends ConsumerWidget {
     final isCollapsed = ref.watch(
       appSettingProvider.select((s) => s.sidebarCollapsed),
     );
+    final look = ref.watch(wallpaperProvider.select((state) => state?.sidebar));
+    final panelColor = look == null
+        ? null
+        : context.colorScheme.cardColor.withValues(alpha: look.opacity);
+    final cardOpacity = look?.card ?? 0;
+    final mist = look?.mist ?? const <Color>[];
+    final sidebarWidth =
+        (isCollapsed ? _sidebarCollapsedWidth : expandedWidth) + leftInset;
+    final itemInset = cardOpacity > 0
+        ? _sidebarItemInset - _SidebarCard.margin
+        : _sidebarItemInset;
     final (sidebarFlyout, sidebarFlyoutOutsideTools) = ref.watch(
       appSettingProvider.select(
         (s) => (s.sidebarFlyout, s.sidebarFlyoutOutsideTools),
@@ -716,7 +755,7 @@ class AppSidebarContainer extends ConsumerWidget {
           isTools &&
           !(sidebarFlyoutOutsideTools && isSelected);
       final sidebarItem = _SidebarItem(
-        icon: isTools ? const Icon(Icons.settings) : item.icon,
+        icon: isTools ? const AppIcon(Icons.settings) : item.icon,
         label: _sidebarLabelOf(item.label),
         isSelected: isSelected,
         isCollapsed: isCollapsed,
@@ -725,8 +764,13 @@ class AppSidebarContainer extends ConsumerWidget {
         onTap: () {
           if (currentIndex == index) {
             final pageContext = GlobalObjectKey(item.label).currentContext;
-            if (pageContext != null) {
-              Navigator.of(pageContext).popUntil((route) => route.isFirst);
+            final navigator = pageContext != null
+                ? Navigator.of(pageContext)
+                : null;
+            if (navigator != null && navigator.canPop()) {
+              navigator.popUntil((route) => route.isFirst);
+            } else {
+              globalState.appController.reselectPage(item.label);
             }
           }
           globalState.appController.toPage(item.label);
@@ -758,145 +802,236 @@ class AppSidebarContainer extends ConsumerWidget {
       child: _WashBackground(
         baseColor: baseColor,
         washColor: washColor,
-        child: Material(
-          color: Colors.transparent,
-          child: Stack(
-            children: [
-              Row(
-                children: [
-                  RepaintBoundary(
-                    child: Stack(
-                      alignment: Alignment.topRight,
-                      children: [
-                        _buildBackground(
-                          context: context,
-                          isCollapsed: isCollapsed,
-                          expandedWidth: expandedWidth,
-                          leftInset: leftInset,
-                          child: SafeArea(
-                            left: true,
-                            top: needSafeArea,
-                            right: false,
-                            bottom: needSafeArea,
-                            child: Column(
-                              children: [
-                                SizedBox(height: _headerHeight),
-                                Expanded(
-                                  child: ScrollConfiguration(
-                                    behavior: HiddenBarScrollBehavior(),
-                                    child: CallbackShortcuts(
-                                      bindings: <ShortcutActivator, VoidCallback>{
-                                        const SingleActivator(
-                                          LogicalKeyboardKey.arrowUp,
-                                        ): () {
-                                          if (currentIndex > 0) {
-                                            globalState.appController.toPage(
-                                              navigationItems[currentIndex - 1]
-                                                  .label,
-                                            );
-                                          }
+        child: WallpaperBackdrop(
+          child: Material(
+            color: Colors.transparent,
+            child: Stack(
+              children: [
+                if (mist.isNotEmpty)
+                  AnimatedPositioned(
+                    duration: _sidebarAnimDuration,
+                    curve: _sidebarAnimCurve,
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: sidebarWidth * _sidebarMistScale,
+                    child: IgnorePointer(
+                      child: RepaintBoundary(
+                        child: CustomPaint(painter: WallpaperMistPainter(mist)),
+                      ),
+                    ),
+                  ),
+                Row(
+                  children: [
+                    RepaintBoundary(
+                      child: Stack(
+                        alignment: Alignment.topRight,
+                        children: [
+                          _buildBackground(
+                            context: context,
+                            isCollapsed: isCollapsed,
+                            expandedWidth: expandedWidth,
+                            leftInset: leftInset,
+                            color: panelColor,
+                            child: SafeArea(
+                              left: true,
+                              top: needSafeArea,
+                              right: false,
+                              bottom: needSafeArea,
+                              child: Column(
+                                children: [
+                                  SizedBox(height: _headerHeight),
+                                  Expanded(
+                                    child: ScrollConfiguration(
+                                      behavior: HiddenBarScrollBehavior(),
+                                      child: CallbackShortcuts(
+                                        bindings: <ShortcutActivator, VoidCallback>{
+                                          const SingleActivator(
+                                            LogicalKeyboardKey.arrowUp,
+                                          ): () {
+                                            if (currentIndex > 0) {
+                                              globalState.appController.toPage(
+                                                navigationItems[currentIndex -
+                                                        1]
+                                                    .label,
+                                              );
+                                            }
+                                          },
+                                          const SingleActivator(
+                                            LogicalKeyboardKey.arrowDown,
+                                          ): () {
+                                            if (currentIndex <
+                                                navigationItems.length - 1) {
+                                              globalState.appController.toPage(
+                                                navigationItems[currentIndex +
+                                                        1]
+                                                    .label,
+                                              );
+                                            }
+                                          },
+                                          const SingleActivator(
+                                            LogicalKeyboardKey.select,
+                                          ): () {},
+                                          const SingleActivator(
+                                            LogicalKeyboardKey.enter,
+                                          ): () {},
                                         },
-                                        const SingleActivator(
-                                          LogicalKeyboardKey.arrowDown,
-                                        ): () {
-                                          if (currentIndex <
-                                              navigationItems.length - 1) {
-                                            globalState.appController.toPage(
-                                              navigationItems[currentIndex + 1]
-                                                  .label,
-                                            );
-                                          }
-                                        },
-                                        const SingleActivator(
-                                          LogicalKeyboardKey.select,
-                                        ): () {},
-                                        const SingleActivator(
-                                          LogicalKeyboardKey.enter,
-                                        ): () {},
-                                      },
-                                      child: Focus(
-                                        autofocus: true,
-                                        child: ListView.separated(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 9,
-                                            vertical: 4,
+                                        child: Focus(
+                                          autofocus: true,
+                                          child: _SidebarCard(
+                                            opacity: cardOpacity,
+                                            child: ListView.separated(
+                                              shrinkWrap: cardOpacity > 0,
+                                              padding: EdgeInsets.symmetric(
+                                                horizontal: itemInset,
+                                                vertical: 4,
+                                              ),
+                                              itemCount: hasBottomItem
+                                                  ? navigationItems.length - 1
+                                                  : navigationItems.length,
+                                              separatorBuilder: (_, _) =>
+                                                  const SizedBox(height: 3.5),
+                                              itemBuilder: (_, index) =>
+                                                  buildItem(index),
+                                            ),
                                           ),
-                                          itemCount: hasBottomItem
-                                              ? navigationItems.length - 1
-                                              : navigationItems.length,
-                                          separatorBuilder: (_, _) =>
-                                              const SizedBox(height: 3.5),
-                                          itemBuilder: (_, index) =>
-                                              buildItem(index),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
-                                if (hasBottomItem)
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 4,
+                                  if (hasBottomItem && cardOpacity > 0)
+                                    const SizedBox(height: 6),
+                                  if (hasBottomItem)
+                                    _SidebarCard(
+                                      opacity: cardOpacity,
+                                      child: Padding(
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: itemInset,
+                                          vertical: 4,
+                                        ),
+                                        child: buildItem(
+                                          navigationItems.length - 1,
+                                        ),
+                                      ),
                                     ),
-                                    child: buildItem(
-                                      navigationItems.length - 1,
-                                    ),
-                                  ),
-                                const SizedBox(height: 8),
-                              ],
+                                  const SizedBox(height: 8),
+                                ],
+                              ),
+                            ),
+                          ),
+                          _buildLoading(
+                            isCollapsed: isCollapsed,
+                            needSafeArea: needSafeArea,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      flex: 1,
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          painter: panelColor == null || !system.isDesktop
+                              ? null
+                              : _TitleStripPainter(panelColor),
+                          child: ClipRect(
+                            child: MediaQuery.removePadding(
+                              context: context,
+                              removeLeft: true,
+                              removeTop: system.isMacOS,
+                              child: child,
                             ),
                           ),
                         ),
-                        _buildLoading(
-                          isCollapsed: isCollapsed,
-                          needSafeArea: needSafeArea,
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
-                  Expanded(
-                    flex: 1,
-                    child: RepaintBoundary(
-                      child: ClipRect(
-                        child: MediaQuery.removePadding(
-                          context: context,
-                          removeLeft: true,
-                          removeTop: system.isMacOS,
-                          child: child,
-                        ),
+                  ],
+                ),
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  width: expandedWidth + leftInset,
+                  height:
+                      _headerHeight +
+                      (needSafeArea ? MediaQuery.paddingOf(context).top : 0),
+                  child: RepaintBoundary(
+                    child: SafeArea(
+                      left: true,
+                      top: needSafeArea,
+                      right: false,
+                      bottom: false,
+                      child: _buildHeader(
+                        context,
+                        onToggle: onToggle,
+                        isCollapsed: isCollapsed,
                       ),
                     ),
                   ),
-                ],
-              ),
-              Positioned(
-                top: 0,
-                left: 0,
-                width: expandedWidth + leftInset,
-                height:
-                    _headerHeight +
-                    (needSafeArea ? MediaQuery.paddingOf(context).top : 0),
-                child: RepaintBoundary(
-                  child: SafeArea(
-                    left: true,
-                    top: needSafeArea,
-                    right: false,
-                    bottom: false,
-                    child: _buildHeader(
-                      context,
-                      onToggle: onToggle,
-                      isCollapsed: isCollapsed,
-                    ),
-                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+class _SidebarCard extends StatelessWidget {
+  static const margin = 5.0;
+
+  final double opacity;
+  final Widget child;
+
+  const _SidebarCard({required this.opacity, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    if (opacity == 0) return child;
+    final colorScheme = context.colorScheme;
+    return Align(
+      alignment: Alignment.topCenter,
+      heightFactor: 1,
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: margin),
+        decoration: ShapeDecoration(
+          color: colorScheme.cardColor.withValues(alpha: opacity),
+          shape: RoundedSuperellipseBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: WallpaperScope.borderSideOf(colorScheme),
+          ),
+        ),
+        child: child,
+      ),
+    );
+  }
+}
+
+class _TitleStripPainter extends CustomPainter {
+  final Color color;
+
+  const _TitleStripPainter(this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const radius = wallpaperPanelRadius;
+    canvas.drawPath(
+      Path()
+        ..lineTo(size.width, 0)
+        ..lineTo(size.width, kHeaderHeight)
+        ..lineTo(radius, kHeaderHeight)
+        ..arcToPoint(
+          Offset(0, kHeaderHeight + radius),
+          radius: const Radius.circular(radius),
+          clockwise: false,
+        )
+        ..close(),
+      Paint()..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_TitleStripPainter oldDelegate) =>
+      oldDelegate.color != color;
 }
 
 String _sidebarLabelOf(PageLabel label) =>
@@ -949,7 +1084,7 @@ class _SidebarItemState extends State<_SidebarItem> {
 
     final iconWidget = IconTheme(
       data: IconThemeData(color: foregroundColor, size: _sidebarIconSize),
-      child: widget.icon,
+      child: context.resolveIconWidget(widget.icon) ?? widget.icon,
     );
 
     final expandedItemWidth = widget.expandedWidth - 18.0;
@@ -1123,7 +1258,7 @@ class _SidebarFlyoutState extends ConsumerState<_SidebarFlyout>
                 color: colorScheme.onSurfaceVariant,
                 size: _sidebarIconSize,
               ),
-              child: shortcut.icon,
+              child: context.resolveIconWidget(shortcut.icon) ?? shortcut.icon,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -1156,10 +1291,7 @@ class _SidebarFlyoutState extends ConsumerState<_SidebarFlyout>
     );
   }
 
-  Widget _buildPanel(
-    BuildContext context,
-    List<ToolsShortcut> shortcuts,
-  ) {
+  Widget _buildPanel(BuildContext context, List<ToolsShortcut> shortcuts) {
     final itemBox = this.context.findRenderObject();
     final overlayBox = Overlay.of(this.context).context.findRenderObject();
     if (itemBox is! RenderBox || overlayBox is! RenderBox) {

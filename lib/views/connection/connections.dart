@@ -16,10 +16,14 @@ import 'item.dart';
 
 enum _ConnectionsTab { active, closed, all }
 
-class ConnectionsView extends ConsumerStatefulWidget {
+class ConnectionsView extends ConsumerStatefulWidget
+    implements WallpaperTarget {
   final bool respectCurrentPage;
 
   const ConnectionsView({super.key, this.respectCurrentPage = true});
+
+  @override
+  WallpaperPage get wallpaperPage => WallpaperPage.connections;
 
   @override
   ConsumerState<ConnectionsView> createState() => _ConnectionsViewState();
@@ -36,12 +40,15 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
   var _needsUpdate = false;
   var _autoScrollToEnd = false;
   var _tab = _ConnectionsTab.active;
+  var _searchQuery = '';
+  var _keywords = const <String>[];
   List<TrackerInfo>? _pendingConnections;
 
   bool get _isForeground {
     final lifecycleState = WidgetsBinding.instance.lifecycleState;
     return lifecycleState == null ||
-        lifecycleState == AppLifecycleState.resumed;
+        lifecycleState == AppLifecycleState.resumed ||
+        lifecycleState == AppLifecycleState.inactive;
   }
 
   @override
@@ -58,11 +65,15 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
       next,
     ) {
       if (prev != next) {
+        if (widget.respectCurrentPage && next == PageLabel.connections) {
+          _syncFilters();
+        }
         unawaited(_syncUpdateTimer());
       }
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      _syncFilters();
       context.afterRouteTransition(() => unawaited(_syncUpdateTimer()));
     });
   }
@@ -154,7 +165,7 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
 
   void _applyPendingConnections() {
     if (_pendingConnections != null) {
-      ref.read(connectionsProvider.notifier).state = _pendingConnections!;
+      ref.read(connectionsProvider.notifier).value = _pendingConnections!;
       _pendingConnections = null;
     }
   }
@@ -191,6 +202,11 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
       _stopUpdate();
       return;
     }
+    if (connections == null) return;
+    if (!_scrollController.hasClients) {
+      _isScrolling = false;
+      _pendingConnections = null;
+    }
     final oldConnections = ref.read(connectionsProvider);
     final oldMap = {for (final e in oldConnections) e.id: e};
     var hasChanges = oldConnections.length != connections.length;
@@ -208,7 +224,7 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
       if (_isScrolling) {
         _pendingConnections = newConnections;
       } else {
-        ref.read(connectionsProvider.notifier).state = newConnections;
+        ref.read(connectionsProvider.notifier).value = newConnections;
       }
     }
   }
@@ -224,6 +240,11 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
 
   @override
   void onWindowMinimize() {
+    unawaited(_syncUpdateTimer());
+  }
+
+  @override
+  void onWindowFocus() {
     unawaited(_syncUpdateTimer());
   }
 
@@ -284,18 +305,26 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
         );
     if (selectedSortType == null || !mounted) return;
     if (selectedSortType != currentSortType) {
-      ref.read(connectionsSortProvider.notifier).state = selectedSortType;
+      ref.read(connectionsSortProvider.notifier).value = selectedSortType;
     }
   }
 
   void _onSearch(String value) {
-    ref.read(connectionsSearchProvider.notifier).state = value;
+    _searchQuery = value;
+    ref.read(connectionsSearchProvider.notifier).value = value;
   }
 
   void _onKeywordsUpdate(List<String> keywords) {
-    final notifier = ref.read(connectionsKeywordsProvider.notifier);
-    if (listEquals(notifier.state, keywords)) return;
-    notifier.state = keywords;
+    _keywords = keywords;
+    if (listEquals(ref.read(connectionsKeywordsProvider), keywords)) return;
+    ref.read(connectionsKeywordsProvider.notifier).value = keywords;
+  }
+
+  void _syncFilters() {
+    if (ref.read(connectionsSearchProvider) != _searchQuery) {
+      _onSearch(_searchQuery);
+    }
+    _onKeywordsUpdate(_keywords);
   }
 
   void _handleTabChanged(_ConnectionsTab tab) {
@@ -329,7 +358,7 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
         IconButton(
           onPressed: _handleClearClosed,
           tooltip: appLocalizations.clear,
-          icon: const Icon(Icons.delete_sweep_outlined),
+          icon: const AppIcon(Icons.delete_sweep_outlined),
         ),
         IconButton(
           style: _autoScrollToEnd
@@ -341,7 +370,7 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
               : null,
           onPressed: _toggleAutoScroll,
           tooltip: appLocalizations.autoScroll,
-          icon: const Icon(Icons.vertical_align_top_outlined),
+          icon: const AppIcon(Icons.vertical_align_top_outlined),
         ),
       ];
     }
@@ -349,12 +378,12 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
       IconButton(
         onPressed: _handleCloseAll,
         tooltip: appLocalizations.closeAll,
-        icon: const Icon(Icons.delete_sweep_outlined),
+        icon: const AppIcon(Icons.delete_sweep_outlined),
       ),
       IconButton(
         tooltip: appLocalizations.connectionsSort,
         onPressed: _handleSort,
-        icon: const Icon(Icons.sort),
+        icon: const AppIcon(Icons.sort),
       ),
     ];
   }
@@ -397,7 +426,7 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
               const SizedBox(width: 8),
               SegmentButton(
                 selected: udpOnly,
-                leading: const Icon(Icons.stream_rounded),
+                leading: Icon(context.resolveIcon(Icons.stream_rounded)),
                 label: 'UDP',
                 onTap: () =>
                     ref.read(connectionsUdpOnlyProvider.notifier).toggle(),
@@ -415,18 +444,24 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
       onTap: () => _handleBlockConnection(id),
       child: SizedBox.square(
         dimension: 40,
-        child: Icon(Icons.block, color: context.colorScheme.onSurfaceVariant),
+        child: Icon(
+          context.resolveIcon(Icons.block),
+          color: context.colorScheme.onSurfaceVariant,
+        ),
       ),
     );
   }
 
-  Widget _buildClosedMark() {
+  Widget _buildClosedMark({bool dimmed = false}) {
+    final baseColor = context.colorScheme.onSurfaceVariant;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: Text(
         appLocalizations.connectionsClosed,
         style: context.textTheme.bodySmall?.copyWith(
-          color: context.colorScheme.onSurfaceVariant,
+          color: dimmed
+              ? baseColor.withValues(alpha: baseColor.a * 0.6)
+              : baseColor,
         ),
       ),
     );
@@ -441,22 +476,22 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
     required bool showSpeed,
     required bool markClosed,
   }) {
-    final item = TrackerInfoItem(
+    final dimmed = markClosed && closed;
+    return TrackerInfoItem(
       key: ValueKey(trackerInfo.id),
       index: index,
       count: count,
       showSpeed: !closed && showSpeed,
+      dimmed: dimmed,
       trackerInfo: trackerInfo,
       onClickKeyword: (value) {
         itemContext.commonScaffoldState?.addKeyword(value);
       },
       trailing: closed
-          ? (markClosed ? _buildClosedMark() : null)
+          ? (markClosed ? _buildClosedMark(dimmed: dimmed) : null)
           : _buildBlockButton(trackerInfo.id),
       detailTitle: appLocalizations.details,
     );
-    if (!markClosed || !closed) return item;
-    return Opacity(key: ValueKey(trackerInfo.id), opacity: 0.6, child: item);
   }
 
   Widget _buildList({
@@ -489,6 +524,7 @@ class _ConnectionsViewState extends ConsumerState<ConnectionsView>
               delegate: SliverChildBuilderDelegate(
                 (context, index) => itemOf(context, index),
                 childCount: count,
+                addAutomaticKeepAlives: false,
                 findChildIndexCallback: (key) {
                   indexById ??= {for (var i = 0; i < count; i++) idOf(i): i};
                   return indexById![(key as ValueKey<String>).value];

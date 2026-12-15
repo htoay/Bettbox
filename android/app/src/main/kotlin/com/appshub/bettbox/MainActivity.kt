@@ -26,7 +26,7 @@ import io.flutter.plugins.GeneratedPluginRegistrant
 
 class MainActivity : FlutterActivity() {
     companion object {
-        private const val MAIN_ENGINE_ID = "bettbox_main_engine"
+        const val MAIN_ENGINE_ID = "bettbox_main_engine"
     }
 
     private fun isTvDevice(context: Context): Boolean {
@@ -47,42 +47,36 @@ class MainActivity : FlutterActivity() {
             installSplashScreen()
         }
         super.onCreate(savedInstanceState)
+        enableHighRefreshRate()
         HomeWidgets.handleIntent(intent)
+    }
+
+    private fun enableHighRefreshRate() {
+        val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay
+        } ?: return
+        val currentMode = currentDisplay.mode ?: return
+        val bestMode = currentDisplay.supportedModes
+            .filter {
+                it.physicalWidth == currentMode.physicalWidth &&
+                    it.physicalHeight == currentMode.physicalHeight
+            }
+            .maxByOrNull { it.refreshRate }
+            ?: return
+        if (bestMode.modeId != currentMode.modeId) {
+            window.attributes = window.attributes.apply {
+                preferredDisplayModeId = bestMode.modeId
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         HomeWidgets.handleIntent(intent)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        applyHighRefreshRate()
-    }
-
-    private fun applyHighRefreshRate() {
-        runCatching {
-            val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                display
-            } else {
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay
-            } ?: return
-            val active = display.mode
-            val target = display.supportedModes
-                .filter {
-                    it.physicalWidth == active.physicalWidth &&
-                        it.physicalHeight == active.physicalHeight
-                }
-                .maxByOrNull { it.refreshRate } ?: return
-            val attributes = window.attributes
-            if (attributes.preferredDisplayModeId == target.modeId) return
-            attributes.preferredDisplayModeId = target.modeId
-            window.attributes = attributes
-        }.onFailure {
-            Log.w("MainActivity", "Failed to apply high refresh rate: ${it.message}")
-        }
     }
 
     override fun provideFlutterEngine(context: Context): FlutterEngine {
@@ -99,13 +93,14 @@ class MainActivity : FlutterActivity() {
             GeneratedPluginRegistrant.registerWith(this)
             cache.put(MAIN_ENGINE_ID, this)
             GlobalState.flutterEngine = this
+            VpnPlugin.attach()
         }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        listOf(VpnPlugin, AppPlugin(), ServicePlugin(), TilePlugin()).forEach { plugin ->
+        listOf(AppPlugin(), ServicePlugin(), TilePlugin()).forEach { plugin ->
             if (flutterEngine.plugins.get(plugin.javaClass) == null) {
                 flutterEngine.plugins.add(plugin)
             }

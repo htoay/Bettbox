@@ -8,6 +8,8 @@ import 'package:bett_box/plugins/app.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+const _windowsOptions = WindowsOptions(lockParentWindow: true);
+
 class Picker {
   Future<List<PlatformFile>?> pickerFiles({
     bool allowMultiple = true,
@@ -31,6 +33,7 @@ class Picker {
         allowedExtensions: useCustom ? allowedExtensions : null,
         type: useCustom ? FileType.custom : FileType.any,
         initialDirectory: await appPath.downloadDirPath,
+        windowsOptions: _windowsOptions,
       );
       return files.isEmpty ? null : files;
     } else {
@@ -38,6 +41,7 @@ class Picker {
         allowedExtensions: useCustom ? allowedExtensions : null,
         type: useCustom ? FileType.custom : FileType.any,
         initialDirectory: await appPath.downloadDirPath,
+        windowsOptions: _windowsOptions,
       );
       return file != null ? [file] : null;
     }
@@ -109,6 +113,7 @@ class Picker {
       fileName: name,
       initialDirectory: await appPath.downloadDirPath,
       bytes: bytes,
+      windowsOptions: _windowsOptions,
     );
     if (uri == null) return null;
     if (uri.scheme != 'file') return uri.path;
@@ -121,12 +126,17 @@ class Picker {
     return savePath;
   }
 
-  Future<String?> pickerConfigQRCode() async {
+  Future<String?> pickerImage() async {
     final xFile = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (xFile == null) {
+    return xFile?.path;
+  }
+
+  Future<String?> pickerConfigQRCode() async {
+    final path = await pickerImage();
+    if (path == null) {
       return null;
     }
-    return decodeProfileUrlFromQrImage(xFile.path);
+    return decodeProfileUrlFromQrImage(path);
   }
 
   Future<String?> decodeProfileUrlFromQrImage(String path) async {
@@ -152,7 +162,7 @@ class Picker {
           return result;
         }
       } catch (e) {
-        commonPrint.warn('Native qr decode failed: $e');
+        commonPrint.warn('Native QR decode failed: $e');
       }
     }
     return Isolate.run(() => qrReader.decodeFile(path));

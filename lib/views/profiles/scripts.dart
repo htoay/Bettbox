@@ -22,6 +22,7 @@ import 'package:bett_box/widgets/scroll.dart';
 import 'package:bett_box/widgets/sheet.dart';
 import 'package:bett_box/widgets/text.dart';
 import 'package:bett_box/widgets/delay_animation_dialog.dart';
+import 'package:bett_box/widgets/wallpaper.dart';
 import 'package:code_forge/code_forge.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -38,8 +39,6 @@ const _optionIcons = {
   '过滤低倍率节点': Icons.trending_down,
   '过滤高倍率节点': Icons.trending_up,
   '过滤非地区节点': Icons.public_off,
-  '禁用内核QUIC流量': Icons.block,
-  '优先国内DNS加速': Icons.dns_outlined,
   '优先连接IPv6节点': Icons.looks_6_outlined,
 };
 
@@ -68,9 +67,7 @@ processScriptOptions(Map<String, dynamic> data, Script script) {
   }
   if (script.customOptions != null) {
     script.customOptions!.forEach((k, v) {
-      if (k == '屏蔽内核QUIC流量' && options.containsKey('禁用内核QUIC流量')) {
-        options['禁用内核QUIC流量'] = v;
-      } else if (options.containsKey(k)) {
+      if (options.containsKey(k)) {
         options[k] = v;
       }
     });
@@ -137,7 +134,7 @@ Future<void> showScriptOtherOptions(
   );
 }
 
-class ScriptsView extends ConsumerStatefulWidget {
+class ScriptsView extends ConsumerStatefulWidget with WallpaperProfilesTarget {
   const ScriptsView({super.key});
 
   @override
@@ -145,14 +142,6 @@ class ScriptsView extends ConsumerStatefulWidget {
 }
 
 class _ScriptsViewState extends ConsumerState<ScriptsView> {
-  final _managedMenuOpen = ValueNotifier(false);
-
-  @override
-  void dispose() {
-    _managedMenuOpen.dispose();
-    super.dispose();
-  }
-
   Future<void> _handleDelScript(String label) async {
     final res = await globalState.showMessage(
       message: TextSpan(
@@ -162,19 +151,11 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
     if (res != true) {
       return;
     }
-    final id = ref
-        .read(scriptStateProvider)
-        .scripts
-        .where((script) => script.label == label)
-        .firstOrNull
-        ?.id;
-    ref.read(scriptStateProvider.notifier).del(label);
-    if (id == null) return;
-    final profiles = ref.read(profilesProvider.notifier);
-    for (final profile in ref.read(profilesProvider)) {
-      if (profile.scriptId != id) continue;
-      profiles.updateProfile(profile.id, (p) => p.copyWith(scriptId: null));
-    }
+    await globalState.appController.safeRun(
+      () => globalState.appController.deleteScript(label),
+      needLoading: true,
+      silence: false,
+    );
   }
 
   Future<void> _handleSyncScript(String id) async {
@@ -205,7 +186,7 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
       title: appLocalizations.tip,
     );
     if (res == true && mounted) {
-      context.showNotifier(appLocalizations.exportSuccess);
+      unawaited(context.showNotifier(appLocalizations.exportSuccess));
     }
   }
 
@@ -228,7 +209,7 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 12, color: context.colorScheme.primary),
+          AppIcon(icon, size: 12, color: context.colorScheme.primary),
           const SizedBox(width: 3),
           Text(
             label,
@@ -239,38 +220,6 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
           ),
         ],
       ),
-    );
-  }
-
-  Future<Script?> _loadManaged() {
-    final props = ref.read(managedSettingProvider);
-    return globalState.appController.safeRun(
-      () => ManagedScript.script(props),
-      needLoading: true,
-      title: appLocalizations.tip,
-    );
-  }
-
-  Future<void> _handleExportManaged() async {
-    final script = await _loadManaged();
-    if (script == null || !mounted) return;
-    await _handleExportFile(
-      script.copyWith(label: appLocalizations.managedMode),
-    );
-  }
-
-  Future<void> _handleViewManaged() async {
-    final script = await _loadManaged();
-    if (script == null || !mounted) return;
-    BaseNavigator.push(
-      context,
-      EditorPage(
-        title: appLocalizations.managedMode,
-        content: script.content,
-        languages: const [Language.javaScript],
-        readOnly: true,
-      ),
-      maintainState: false,
     );
   }
 
@@ -318,55 +267,57 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
     final bundledContent = CodeForgeController.normalizeLineBreaks(
       data.bundled,
     );
-    BaseNavigator.push(
-      context,
-      EditorPage(
-        title: appLocalizations.managedMode,
-        content: savedContent,
-        defaultContent: bundledContent,
-        languages: const [Language.javaScript],
-        onReset: (_) async {
-          final res = await globalState.showMessage(
-            title: appLocalizations.restoreBundled,
-            message: TextSpan(text: appLocalizations.resetTip),
-          );
-          if (res != true || !mounted) return false;
-          final restored = await globalState.appController.safeRun<bool>(
-            () async {
-              await ManagedScript.restore();
-              return true;
-            },
-            silence: false,
-          );
-          if (restored != true || !mounted) return false;
-          savedContent = bundledContent;
-          if (ref.read(managedSettingProvider).syncedVersion != null) {
-            globalState.appController.updateManagedSetting(
-              (state) => state.copyWith(syncedVersion: null),
+    unawaited(
+      BaseNavigator.push(
+        context,
+        EditorPage(
+          title: appLocalizations.managedMode,
+          content: savedContent,
+          defaultContent: bundledContent,
+          languages: const [Language.javaScript],
+          onReset: (_) async {
+            final res = await globalState.showMessage(
+              title: appLocalizations.restoreBundled,
+              message: TextSpan(text: appLocalizations.resetTip),
             );
-          }
-          globalState.showNotifier(appLocalizations.success);
-          return true;
-        },
-        onSave: (editorContext, _, content) {
-          _handleManagedEditorSave(editorContext, content);
-        },
-        onPop: (editorContext, _, content) async {
-          if (content == savedContent) {
+            if (res != true || !mounted) return false;
+            final restored = await globalState.appController.safeRun<bool>(
+              () async {
+                await ManagedScript.restore();
+                return true;
+              },
+              silence: false,
+            );
+            if (restored != true || !mounted) return false;
+            savedContent = bundledContent;
+            if (ref.read(managedSettingProvider).syncedVersion != null) {
+              globalState.appController.updateManagedSetting(
+                (state) => state.copyWith(syncedVersion: null),
+              );
+            }
+            globalState.showNotifier(appLocalizations.success);
             return true;
-          }
-          final res = await globalState.showMessage(
-            message: TextSpan(text: appLocalizations.saveChanges),
-          );
-          if (res == true && editorContext.mounted) {
-            await _handleManagedEditorSave(editorContext, content);
-          } else {
-            return true;
-          }
-          return false;
-        },
+          },
+          onSave: (editorContext, _, content) {
+            _handleManagedEditorSave(editorContext, content);
+          },
+          onPop: (editorContext, _, content) async {
+            if (content == savedContent) {
+              return true;
+            }
+            final res = await globalState.showMessage(
+              message: TextSpan(text: appLocalizations.saveChanges),
+            );
+            if (res == true && editorContext.mounted) {
+              await _handleManagedEditorSave(editorContext, content);
+            } else {
+              return true;
+            }
+            return false;
+          },
+        ),
+        maintainState: false,
       ),
-      maintainState: false,
     );
   }
 
@@ -386,10 +337,10 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
             SizedBox(
               width: 36,
               height: 40,
-              child: Icon(
+              child: AppIcon(
                 Icons.auto_awesome_outlined,
                 size: 28,
-                color: context.colorScheme.primary,
+                color: context.colorScheme.onSurfaceVariant,
               ),
             ),
             const SizedBox(width: 12),
@@ -429,41 +380,11 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
                 ],
               ),
             ),
-            CommonPopupBox(
-              targetBuilder: (open) => IconButton(
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                onPressed: () async {
-                  _managedMenuOpen.value = true;
-                  await open();
-                  if (!mounted) return;
-                  _managedMenuOpen.value = false;
-                },
-                tooltip: appLocalizations.more,
-                icon: ValueListenableBuilder<bool>(
-                  valueListenable: _managedMenuOpen,
-                  builder: (_, isOpen, _) => MenuDotsIcon(isOpen: isOpen),
-                ),
-              ),
-              popup: CommonPopupMenu(
-                items: [
-                  PopupMenuItemData(
-                    icon: Icons.visibility_outlined,
-                    label: appLocalizations.view,
-                    onPressed: _handleViewManaged,
-                  ),
-                  PopupMenuItemData(
-                    icon: Icons.tune,
-                    label: appLocalizations.custom,
-                    onPressed: () => showManagedOptions(context),
-                  ),
-                  PopupMenuItemData(
-                    icon: Icons.file_copy_outlined,
-                    label: appLocalizations.exportFile,
-                    onPressed: _handleExportManaged,
-                  ),
-                ],
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: AppIcon(
+                Icons.chevron_right,
+                color: context.colorScheme.onSurfaceVariant,
               ),
             ),
           ],
@@ -490,9 +411,8 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
           builder: (_, rise) => CommonScrollBar(
             controller: null,
             child: ListView.separated(
-              padding: const EdgeInsets.all(
-                16,
-              ).copyWith(top: 16 + rise, bottom: 16 + 64),
+              padding: const EdgeInsets.all(16)
+                  .copyWith(top: 16 + rise, bottom: 16 + 64),
               itemCount: scripts.length + 1,
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (context, index) {
@@ -520,10 +440,10 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
                         SizedBox(
                           width: 36,
                           height: 40,
-                          child: Icon(
+                          child: AppIcon(
                             Icons.terminal_outlined,
                             size: 28,
-                            color: context.colorScheme.primary,
+                            color: context.colorScheme.onSurfaceVariant,
                           ),
                         ),
                         const SizedBox(width: 12),
@@ -579,7 +499,8 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
                                 open();
                               },
                               tooltip: appLocalizations.more,
-                              icon: const Icon(Icons.more_vert, size: 20),
+                              color: context.colorScheme.onSurfaceVariant,
+                              icon: const AppIcon(Icons.more_vert, size: 20),
                             );
                           },
                           popup: CommonPopupMenu(
@@ -657,11 +578,13 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
           .read(scriptStateProvider.notifier)
           .isExits(draft.label);
       if (isExits) {
-        globalState.showMessage(
-          message: TextSpan(
-            text: appLocalizations.existsTip(appLocalizations.name),
+        unawaited(
+          globalState.showMessage(
+            message: TextSpan(
+              text: appLocalizations.existsTip(appLocalizations.name),
+            ),
+            cancelable: false,
           ),
-          cancelable: false,
         );
         return;
       }
@@ -700,12 +623,14 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
       message: TextSpan(text: appLocalizations.saveChanges),
     );
     if (res == true && mounted) {
-      _handleEditorSave(
-        context,
-        title,
-        content,
-        script: script,
-        url: script?.url,
+      unawaited(
+        _handleEditorSave(
+          context,
+          title,
+          content,
+          script: script,
+          url: script?.url,
+        ),
       );
     } else {
       return true;
@@ -723,33 +648,41 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
     final raw = initialContent ?? await script?.readContent() ?? scriptTemplate;
     if (!mounted) return;
     String? importedUrl = url ?? script?.url;
-    BaseNavigator.push(
-      context,
-      EditorPage(
-        titleEditable: true,
-        title: title,
-        supportRemoteDownload: true,
-        delayedFocus: delayedFocus,
-        onUrlImport: (downloadedUrl) {
-          importedUrl = downloadedUrl;
-        },
-        onSave: (context, title, content) {
-          final scriptToSave = script != null
-              ? script.copyWith(url: importedUrl)
-              : null;
-          _handleEditorSave(
-            context,
-            title,
-            content,
-            script: scriptToSave,
-            url: importedUrl,
-          );
-        },
-        onPop: (context, title, content) {
-          return _handleEditorPop(context, title, content, raw, script: script);
-        },
-        languages: const [Language.javaScript],
-        content: raw,
+    unawaited(
+      BaseNavigator.push(
+        context,
+        EditorPage(
+          titleEditable: true,
+          title: title,
+          supportRemoteDownload: true,
+          delayedFocus: delayedFocus,
+          onUrlImport: (downloadedUrl) {
+            importedUrl = downloadedUrl;
+          },
+          onSave: (context, title, content) {
+            final scriptToSave = script != null
+                ? script.copyWith(url: importedUrl)
+                : null;
+            _handleEditorSave(
+              context,
+              title,
+              content,
+              script: scriptToSave,
+              url: importedUrl,
+            );
+          },
+          onPop: (context, title, content) {
+            return _handleEditorPop(
+              context,
+              title,
+              content,
+              raw,
+              script: script,
+            );
+          },
+          languages: const [Language.javaScript],
+          content: raw,
+        ),
       ),
     );
   }
@@ -764,7 +697,7 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
 
     switch (option) {
       case ImportOption.code:
-        _handleToEditor(delayedFocus: true);
+        unawaited(_handleToEditor(delayedFocus: true));
       case ImportOption.url:
         await _handleUrlImport();
       case ImportOption.file:
@@ -797,12 +730,16 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
     try {
       final res = await request.getTextResponseForUrl(url);
       if (mounted) {
-        _handleToEditor(initialContent: res.data, url: url);
+        unawaited(
+          _handleToEditor(initialContent: res.data as String?, url: url),
+        );
       }
     } catch (e) {
-      globalState.showMessage(
-        message: TextSpan(text: '${appLocalizations.importFailed}: $e'),
-        cancelable: false,
+      unawaited(
+        globalState.showMessage(
+          message: TextSpan(text: '${appLocalizations.importFailed}: $e'),
+          cancelable: false,
+        ),
       );
     }
   }
@@ -818,24 +755,26 @@ class _ScriptsViewState extends ConsumerState<ScriptsView> {
     }
     final content = utf8.decode(bytes);
     if (mounted) {
-      _handleToEditor(initialContent: content);
+      unawaited(_handleToEditor(initialContent: content));
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return CommonScaffold(
-      floatingActionButton: FloatingActionButton(
-        onPressed: () {
-          _handleImport();
-        },
-        child: Icon(Icons.add),
+      floatingActionButton: WallpaperFab(
+        child: FloatingActionButton(
+          onPressed: () {
+            _handleImport();
+          },
+          child: AppIcon(Icons.add),
+        ),
       ),
       actions: [
         IconButton(
           onPressed: _handleShowScriptSettings,
           tooltip: appLocalizations.settings,
-          icon: Icon(Icons.settings),
+          icon: AppIcon(Icons.settings),
         ),
       ],
       body: _buildContent(),
@@ -864,6 +803,19 @@ class _ScriptSettingsSheet extends ConsumerWidget {
 
   void _handleChanged(WidgetRef ref, Profile profile, String? value) {
     if (value == null) return;
+    if (profile.bundle != null) {
+      final appController = globalState.appController;
+      unawaited(
+        appController.safeRun(
+          () => appController.updateBundleScript(
+            profile.id,
+            value == managedScriptId ? null : value,
+          ),
+          silence: false,
+        ),
+      );
+      return;
+    }
     ref
         .read(profilesProvider.notifier)
         .updateProfile(
@@ -881,11 +833,11 @@ class _ScriptSettingsSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final profiles = ref.watch(profilesProvider);
     final props = ref.watch(scriptStateProvider);
-    final options = [
+    final bundleOptions = [
       managedScriptId,
       for (final script in props.scripts) script.id,
-      _noScript,
     ];
+    final options = [...bundleOptions, _noScript];
     return AdaptiveSheetScaffold(
       type: type,
       body: profiles.isEmpty
@@ -913,24 +865,21 @@ class _ScriptSettingsSheet extends ConsumerWidget {
                     child: CommonCard(
                       elevated: false,
                       type: CommonCardType.filled,
-                      child: profile.bundle != null
-                          ? ListItem(
-                              title: EmojiText(label),
-                              subtitle: subtitle,
-                            )
-                          : ListItem<String>.options(
-                              title: EmojiText(label),
-                              subtitle: subtitle,
-                              trailing: const Icon(Icons.expand_more),
-                              delegate: OptionsDelegate(
-                                title: label,
-                                options: options,
-                                value: value,
-                                textBuilder: (value) => _labelOf(value, props),
-                                onChanged: (value) =>
-                                    _handleChanged(ref, profile, value),
-                              ),
-                            ),
+                      child: ListItem<String>.options(
+                        title: EmojiText(label),
+                        subtitle: subtitle,
+                        trailing: const AppIcon(Icons.expand_more),
+                        delegate: OptionsDelegate(
+                          title: label,
+                          options: profile.bundle != null
+                              ? bundleOptions
+                              : options,
+                          value: value,
+                          textBuilder: (value) => _labelOf(value, props),
+                          onChanged: (value) =>
+                              _handleChanged(ref, profile, value),
+                        ),
+                      ),
                     ),
                   );
                 },
@@ -955,21 +904,21 @@ class _ScriptImportOptionsDialog extends StatelessWidget {
             onTap: () {
               Navigator.of(context).pop(ImportOption.code);
             },
-            leading: const Icon(Icons.code),
+            leading: const AppIcon(Icons.code),
             title: Text(appLocalizations.importFromCode),
           ),
           ListItem(
             onTap: () {
               Navigator.of(context).pop(ImportOption.url);
             },
-            leading: const Icon(Icons.link),
+            leading: const AppIcon(Icons.link),
             title: Text(appLocalizations.importUrl),
           ),
           ListItem(
             onTap: () {
               Navigator.of(context).pop(ImportOption.file);
             },
-            leading: const Icon(Icons.file_open),
+            leading: const AppIcon(Icons.file_open),
             title: Text(appLocalizations.importFile),
           ),
         ],
@@ -978,7 +927,8 @@ class _ScriptImportOptionsDialog extends StatelessWidget {
   }
 }
 
-class _ScriptCustomOptionsSheet extends ConsumerStatefulWidget {
+class _ScriptCustomOptionsSheet extends ConsumerStatefulWidget
+    with WallpaperProfilesTarget {
   final SheetType type;
   final Script script;
   final Future<void> Function(Map<String, bool> options)? onSave;
@@ -1065,7 +1015,8 @@ class __ScriptCustomOptionsSheetState
     try {
       final applyFuture = onSave != null
           ? onSave(Map<String, bool>.from(_options))
-          : ref.read(currentProfileScriptProvider)?.id == widget.script.id
+          : ref.read(currentProfileScriptProvider)?.id == widget.script.id &&
+                ref.read(currentProfileProvider)?.bundle == null
           ? globalState.appController.applyProfile(silence: true)
           : Future.value();
       await Future.wait([applyFuture, Future.delayed(_kMinLoadingDuration)]);
@@ -1142,7 +1093,7 @@ class __ScriptCustomOptionsSheetState
           actions: [
             IconButton(
               onPressed: (_dirty && !_isSaving) ? _handleSave : null,
-              icon: const Icon(Icons.save),
+              icon: const AppIcon(Icons.save),
               tooltip: appLocalizations.save,
             ),
           ],
@@ -1270,7 +1221,7 @@ class _ScriptOtherOptionsSheetState extends State<_ScriptOtherOptionsSheet> {
           actions: [
             IconButton(
               onPressed: (_dirty && !_isSaving) ? _handleSave : null,
-              icon: const Icon(Icons.save),
+              icon: const AppIcon(Icons.save),
               tooltip: appLocalizations.save,
             ),
           ],
@@ -1341,7 +1292,9 @@ class _ScriptOptionTile extends StatelessWidget {
           contentPadding: const EdgeInsets.only(left: 16, right: 16),
           leading: _isValidIconUrl(iconUrl)
               ? CommonTargetIcon(src: iconUrl!, size: 24)
-              : Icon(_optionIcons[label] ?? Icons.alt_route),
+              : Icon(
+                  context.resolveIcon(_optionIcons[label] ?? Icons.alt_route),
+                ),
           title: EmojiText(label),
           trailing: Switch(value: value, onChanged: onChanged),
         ),
@@ -1379,7 +1332,7 @@ class _ScriptNavTile extends StatelessWidget {
             ),
           ),
           title: Text(label),
-          trailing: const Icon(Icons.chevron_right),
+          trailing: const AppIcon(Icons.chevron_right),
           onTap: onTap,
         ),
       ),
@@ -1424,7 +1377,8 @@ Future<void> showGroupSwitchOptions(
   );
 }
 
-class _GroupSwitchOptionsSheet extends ConsumerStatefulWidget {
+class _GroupSwitchOptionsSheet extends ConsumerStatefulWidget
+    with WallpaperProfilesTarget {
   final SheetType type;
   final String profileId;
 
@@ -1626,7 +1580,7 @@ class _GroupSwitchOptionsSheetState
           actions: [
             IconButton(
               onPressed: (_dirty && !_isSaving) ? _handleSave : null,
-              icon: const Icon(Icons.save),
+              icon: const AppIcon(Icons.save),
               tooltip: appLocalizations.save,
             ),
           ],
@@ -1672,7 +1626,7 @@ class _GroupSwitchOptionsSheetState
                                         left: 16,
                                         right: 16,
                                       ),
-                                      leading: const Icon(Icons.alt_route),
+                                      leading: const AppIcon(Icons.alt_route),
                                       title: EmojiText(key),
                                       trailing: Switch(
                                         value: val,

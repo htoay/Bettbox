@@ -1,4 +1,5 @@
 export 'android.dart';
+export 'app_icons.dart';
 export 'app_localizations.dart';
 export 'color.dart';
 export 'constant.dart';
@@ -7,6 +8,8 @@ export 'dashboard_metrics.dart';
 export 'converter.dart';
 export 'datetime.dart';
 export 'fixed.dart';
+export 'device_identity.dart';
+export 'frame_probe.dart';
 export 'identity.dart';
 export 'function.dart';
 export 'future.dart';
@@ -44,11 +47,17 @@ export 'route_icon.dart';
 export 'scroll.dart';
 export 'string.dart';
 export 'system.dart';
+export 'telegram_cidrs.dart';
+export 'updater.dart';
 export 'text.dart';
 export 'tray.dart';
 export 'ui_manager.dart';
 export 'utils.dart';
+export 'wallpaper.dart';
 export 'window.dart';
 export 'media_unlock_checker.dart';
 export 'speed_test_store.dart';
 export 'tool_history_store.dart';
+// 鸿蒙工具链（flutter_ohos）未把 ScrollCacheExtent 从 widgets.dart re-export（上游
+// 新版框架才有），v1.19.9 的滚动缓存 API 又依赖它 → 统一从 rendering.dart 导出
+export 'package:flutter/rendering.dart' show ScrollCacheExtent;

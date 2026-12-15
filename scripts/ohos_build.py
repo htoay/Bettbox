@@ -147,8 +147,8 @@ def go_overlay(root, goroot):
         + 'GLOBL runtime·ohos_empty_argv+0(SB), NOPTR, $24',
         1,
     )
-    if 'ohos_empty_argv' not in settls:
-        raise SystemExit('Go 的 src/runtime/asm_arm64.s 缺少 argc/argv 定义，无法生成鸿蒙启动适配。')
+    if 'GLOBL runtime·ohos_empty_argv' not in settls:
+        settls = settls.rstrip() + chr(10) + 'GLOBL runtime·ohos_empty_argv+0(SB), NOPTR, $24' + chr(10)
     write('src/runtime/asm_arm64.s', settls)
 
     # 根证书：鸿蒙（GOOS=linux）不在 Go 的证书搜索路径里，crypto/x509 会拿到空池，

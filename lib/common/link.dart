@@ -11,7 +11,7 @@ typedef InstallConfigCallBack = void Function(String url);
 class LinkManager {
   static LinkManager? _instance;
   late AppLinks _appLinks;
-  StreamSubscription? subscription;
+  StreamSubscription<dynamic>? subscription;
   InstallConfigCallBack? _installConfigCallBack;
   /// 深链在回调注册前到达时先存一条，注册后补发（冷启动由深链拉起的场景）
   String? _pendingUri;
@@ -42,7 +42,7 @@ class LinkManager {
       destroy();
       subscription = _appLinks.uriLinkStream.listen(
         (uri) {
-          commonPrint.log('onAppLink: $uri');
+          commonPrint.log('onAppLink: ${uri.scheme}://${uri.host}');
           _handleUri(uri);
         },
         onError: (e) {
@@ -61,18 +61,25 @@ class LinkManager {
     }
     final url = uri.queryParameters['url'];
     if (url != null && url.isNotEmpty) {
+      final target = Uri.tryParse(url);
+      if (target == null ||
+          (target.scheme != 'http' && target.scheme != 'https')) {
+        commonPrint.warn('onAppLink rejected non-http(s) url scheme');
+        return;
+      }
       _installConfigCallBack?.call(url);
     }
   }
 
   void _handleUriString(String raw) {
-    commonPrint.log('onAppLink: $raw');
     if (_installConfigCallBack == null) {
       _pendingUri = raw;
       return;
     }
     try {
-      _handleUri(Uri.parse(raw));
+      final parsed = Uri.parse(raw);
+      commonPrint.log('onAppLink: ${parsed.scheme}://${parsed.host}');
+      _handleUri(parsed);
     } catch (e) {
       commonPrint.log('onAppLink parse error: $e');
     }

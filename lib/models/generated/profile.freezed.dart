@@ -288,7 +288,7 @@ as int,
 /// @nodoc
 mixin _$Profile {
 
- String get id; String? get label; String? get currentGroupName; String get url; DateTime? get lastUpdateDate; Duration get autoUpdateDuration; SubscriptionInfo? get subscriptionInfo; Map<String, SubscriptionInfo> get providerSubscriptions; bool get autoUpdate; SelectedMap get selectedMap; Set<String> get unfoldSet; OverrideData get overrideData;@JsonKey(includeToJson: false, includeFromJson: false) bool get isUpdating; String? get scriptId; bool get managed; bool get managedStyleApplied; String? get ageSecretKey;@JsonKey(name: 'group-switches') Map<String, bool> get groupSwitches; ProfileUsageStyle get usageStyle; ProfileBundle? get bundle;
+ String get id; String? get label; String? get currentGroupName; String get url; DateTime? get lastUpdateDate; Duration get autoUpdateDuration; SubscriptionInfo? get subscriptionInfo; Map<String, SubscriptionInfo> get providerSubscriptions; bool get autoUpdate; SelectedMap get selectedMap; Set<String> get unfoldSet; OverrideData get overrideData;@JsonKey(includeToJson: false, includeFromJson: false) bool get isUpdating; String? get scriptId; bool get managed; bool get managedStyleApplied; String? get ageSecretKey; bool get skipCertVerify; String? get userAgent; bool get sendDeviceHeaders;@JsonKey(name: 'group-switches') Map<String, bool> get groupSwitches; ProfileUsageStyle get usageStyle; ProfileBundle? get bundle;
 /// Create a copy of Profile
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -301,16 +301,16 @@ $ProfileCopyWith<Profile> get copyWith => _$ProfileCopyWithImpl<Profile>(this as
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is Profile&&(identical(other.id, id) || other.id == id)&&(identical(other.label, label) || other.label == label)&&(identical(other.currentGroupName, currentGroupName) || other.currentGroupName == currentGroupName)&&(identical(other.url, url) || other.url == url)&&(identical(other.lastUpdateDate, lastUpdateDate) || other.lastUpdateDate == lastUpdateDate)&&(identical(other.autoUpdateDuration, autoUpdateDuration) || other.autoUpdateDuration == autoUpdateDuration)&&(identical(other.subscriptionInfo, subscriptionInfo) || other.subscriptionInfo == subscriptionInfo)&&const DeepCollectionEquality().equals(other.providerSubscriptions, providerSubscriptions)&&(identical(other.autoUpdate, autoUpdate) || other.autoUpdate == autoUpdate)&&const DeepCollectionEquality().equals(other.selectedMap, selectedMap)&&const DeepCollectionEquality().equals(other.unfoldSet, unfoldSet)&&(identical(other.overrideData, overrideData) || other.overrideData == overrideData)&&(identical(other.isUpdating, isUpdating) || other.isUpdating == isUpdating)&&(identical(other.scriptId, scriptId) || other.scriptId == scriptId)&&(identical(other.managed, managed) || other.managed == managed)&&(identical(other.managedStyleApplied, managedStyleApplied) || other.managedStyleApplied == managedStyleApplied)&&(identical(other.ageSecretKey, ageSecretKey) || other.ageSecretKey == ageSecretKey)&&const DeepCollectionEquality().equals(other.groupSwitches, groupSwitches)&&(identical(other.usageStyle, usageStyle) || other.usageStyle == usageStyle)&&(identical(other.bundle, bundle) || other.bundle == bundle));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is Profile&&(identical(other.id, id) || other.id == id)&&(identical(other.label, label) || other.label == label)&&(identical(other.currentGroupName, currentGroupName) || other.currentGroupName == currentGroupName)&&(identical(other.url, url) || other.url == url)&&(identical(other.lastUpdateDate, lastUpdateDate) || other.lastUpdateDate == lastUpdateDate)&&(identical(other.autoUpdateDuration, autoUpdateDuration) || other.autoUpdateDuration == autoUpdateDuration)&&(identical(other.subscriptionInfo, subscriptionInfo) || other.subscriptionInfo == subscriptionInfo)&&const DeepCollectionEquality().equals(other.providerSubscriptions, providerSubscriptions)&&(identical(other.autoUpdate, autoUpdate) || other.autoUpdate == autoUpdate)&&const DeepCollectionEquality().equals(other.selectedMap, selectedMap)&&const DeepCollectionEquality().equals(other.unfoldSet, unfoldSet)&&(identical(other.overrideData, overrideData) || other.overrideData == overrideData)&&(identical(other.isUpdating, isUpdating) || other.isUpdating == isUpdating)&&(identical(other.scriptId, scriptId) || other.scriptId == scriptId)&&(identical(other.managed, managed) || other.managed == managed)&&(identical(other.managedStyleApplied, managedStyleApplied) || other.managedStyleApplied == managedStyleApplied)&&(identical(other.ageSecretKey, ageSecretKey) || other.ageSecretKey == ageSecretKey)&&(identical(other.skipCertVerify, skipCertVerify) || other.skipCertVerify == skipCertVerify)&&(identical(other.userAgent, userAgent) || other.userAgent == userAgent)&&(identical(other.sendDeviceHeaders, sendDeviceHeaders) || other.sendDeviceHeaders == sendDeviceHeaders)&&const DeepCollectionEquality().equals(other.groupSwitches, groupSwitches)&&(identical(other.usageStyle, usageStyle) || other.usageStyle == usageStyle)&&(identical(other.bundle, bundle) || other.bundle == bundle));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
-int get hashCode => Object.hashAll([runtimeType,id,label,currentGroupName,url,lastUpdateDate,autoUpdateDuration,subscriptionInfo,const DeepCollectionEquality().hash(providerSubscriptions),autoUpdate,const DeepCollectionEquality().hash(selectedMap),const DeepCollectionEquality().hash(unfoldSet),overrideData,isUpdating,scriptId,managed,managedStyleApplied,ageSecretKey,const DeepCollectionEquality().hash(groupSwitches),usageStyle,bundle]);
+int get hashCode => Object.hashAll([runtimeType,id,label,currentGroupName,url,lastUpdateDate,autoUpdateDuration,subscriptionInfo,const DeepCollectionEquality().hash(providerSubscriptions),autoUpdate,const DeepCollectionEquality().hash(selectedMap),const DeepCollectionEquality().hash(unfoldSet),overrideData,isUpdating,scriptId,managed,managedStyleApplied,ageSecretKey,skipCertVerify,userAgent,sendDeviceHeaders,const DeepCollectionEquality().hash(groupSwitches),usageStyle,bundle]);
 
 @override
 String toString() {
-  return 'Profile(id: $id, label: $label, currentGroupName: $currentGroupName, url: $url, lastUpdateDate: $lastUpdateDate, autoUpdateDuration: $autoUpdateDuration, subscriptionInfo: $subscriptionInfo, providerSubscriptions: $providerSubscriptions, autoUpdate: $autoUpdate, selectedMap: $selectedMap, unfoldSet: $unfoldSet, overrideData: $overrideData, isUpdating: $isUpdating, scriptId: $scriptId, managed: $managed, managedStyleApplied: $managedStyleApplied, ageSecretKey: $ageSecretKey, groupSwitches: $groupSwitches, usageStyle: $usageStyle, bundle: $bundle)';
+  return 'Profile(id: $id, label: $label, currentGroupName: $currentGroupName, url: $url, lastUpdateDate: $lastUpdateDate, autoUpdateDuration: $autoUpdateDuration, subscriptionInfo: $subscriptionInfo, providerSubscriptions: $providerSubscriptions, autoUpdate: $autoUpdate, selectedMap: $selectedMap, unfoldSet: $unfoldSet, overrideData: $overrideData, isUpdating: $isUpdating, scriptId: $scriptId, managed: $managed, managedStyleApplied: $managedStyleApplied, ageSecretKey: $ageSecretKey, skipCertVerify: $skipCertVerify, userAgent: $userAgent, sendDeviceHeaders: $sendDeviceHeaders, groupSwitches: $groupSwitches, usageStyle: $usageStyle, bundle: $bundle)';
 }
 
 
@@ -321,7 +321,7 @@ abstract mixin class $ProfileCopyWith<$Res>  {
   factory $ProfileCopyWith(Profile value, $Res Function(Profile) _then) = _$ProfileCopyWithImpl;
 @useResult
 $Res call({
- String id, String? label, String? currentGroupName, String url, DateTime? lastUpdateDate, Duration autoUpdateDuration, SubscriptionInfo? subscriptionInfo, Map<String, SubscriptionInfo> providerSubscriptions, bool autoUpdate, SelectedMap selectedMap, Set<String> unfoldSet, OverrideData overrideData,@JsonKey(includeToJson: false, includeFromJson: false) bool isUpdating, String? scriptId, bool managed, bool managedStyleApplied, String? ageSecretKey,@JsonKey(name: 'group-switches') Map<String, bool> groupSwitches, ProfileUsageStyle usageStyle, ProfileBundle? bundle
+ String id, String? label, String? currentGroupName, String url, DateTime? lastUpdateDate, Duration autoUpdateDuration, SubscriptionInfo? subscriptionInfo, Map<String, SubscriptionInfo> providerSubscriptions, bool autoUpdate, SelectedMap selectedMap, Set<String> unfoldSet, OverrideData overrideData,@JsonKey(includeToJson: false, includeFromJson: false) bool isUpdating, String? scriptId, bool managed, bool managedStyleApplied, String? ageSecretKey, bool skipCertVerify, String? userAgent, bool sendDeviceHeaders,@JsonKey(name: 'group-switches') Map<String, bool> groupSwitches, ProfileUsageStyle usageStyle, ProfileBundle? bundle
 });
 
 
@@ -338,7 +338,7 @@ class _$ProfileCopyWithImpl<$Res>
 
 /// Create a copy of Profile
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? label = freezed,Object? currentGroupName = freezed,Object? url = null,Object? lastUpdateDate = freezed,Object? autoUpdateDuration = null,Object? subscriptionInfo = freezed,Object? providerSubscriptions = null,Object? autoUpdate = null,Object? selectedMap = null,Object? unfoldSet = null,Object? overrideData = null,Object? isUpdating = null,Object? scriptId = freezed,Object? managed = null,Object? managedStyleApplied = null,Object? ageSecretKey = freezed,Object? groupSwitches = null,Object? usageStyle = null,Object? bundle = freezed,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? label = freezed,Object? currentGroupName = freezed,Object? url = null,Object? lastUpdateDate = freezed,Object? autoUpdateDuration = null,Object? subscriptionInfo = freezed,Object? providerSubscriptions = null,Object? autoUpdate = null,Object? selectedMap = null,Object? unfoldSet = null,Object? overrideData = null,Object? isUpdating = null,Object? scriptId = freezed,Object? managed = null,Object? managedStyleApplied = null,Object? ageSecretKey = freezed,Object? skipCertVerify = null,Object? userAgent = freezed,Object? sendDeviceHeaders = null,Object? groupSwitches = null,Object? usageStyle = null,Object? bundle = freezed,}) {
   return _then(Profile(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,label: freezed == label ? _self.label : label // ignore: cast_nullable_to_non_nullable
@@ -357,7 +357,10 @@ as bool,scriptId: freezed == scriptId ? _self.scriptId : scriptId // ignore: cas
 as String?,managed: null == managed ? _self.managed : managed // ignore: cast_nullable_to_non_nullable
 as bool,managedStyleApplied: null == managedStyleApplied ? _self.managedStyleApplied : managedStyleApplied // ignore: cast_nullable_to_non_nullable
 as bool,ageSecretKey: freezed == ageSecretKey ? _self.ageSecretKey : ageSecretKey // ignore: cast_nullable_to_non_nullable
-as String?,groupSwitches: null == groupSwitches ? _self.groupSwitches : groupSwitches // ignore: cast_nullable_to_non_nullable
+as String?,skipCertVerify: null == skipCertVerify ? _self.skipCertVerify : skipCertVerify // ignore: cast_nullable_to_non_nullable
+as bool,userAgent: freezed == userAgent ? _self.userAgent : userAgent // ignore: cast_nullable_to_non_nullable
+as String?,sendDeviceHeaders: null == sendDeviceHeaders ? _self.sendDeviceHeaders : sendDeviceHeaders // ignore: cast_nullable_to_non_nullable
+as bool,groupSwitches: null == groupSwitches ? _self.groupSwitches : groupSwitches // ignore: cast_nullable_to_non_nullable
 as Map<String, bool>,usageStyle: null == usageStyle ? _self.usageStyle : usageStyle // ignore: cast_nullable_to_non_nullable
 as ProfileUsageStyle,bundle: freezed == bundle ? _self.bundle : bundle // ignore: cast_nullable_to_non_nullable
 as ProfileBundle?,
@@ -478,10 +481,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String? label,  String? currentGroupName,  String url,  DateTime? lastUpdateDate,  Duration autoUpdateDuration,  SubscriptionInfo? subscriptionInfo,  Map<String, SubscriptionInfo> providerSubscriptions,  bool autoUpdate,  SelectedMap selectedMap,  Set<String> unfoldSet,  OverrideData overrideData, @JsonKey(includeToJson: false, includeFromJson: false)  bool isUpdating,  String? scriptId,  bool managed,  bool managedStyleApplied,  String? ageSecretKey, @JsonKey(name: 'group-switches')  Map<String, bool> groupSwitches,  ProfileUsageStyle usageStyle,  ProfileBundle? bundle)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  String? label,  String? currentGroupName,  String url,  DateTime? lastUpdateDate,  Duration autoUpdateDuration,  SubscriptionInfo? subscriptionInfo,  Map<String, SubscriptionInfo> providerSubscriptions,  bool autoUpdate,  SelectedMap selectedMap,  Set<String> unfoldSet,  OverrideData overrideData, @JsonKey(includeToJson: false, includeFromJson: false)  bool isUpdating,  String? scriptId,  bool managed,  bool managedStyleApplied,  String? ageSecretKey,  bool skipCertVerify,  String? userAgent,  bool sendDeviceHeaders, @JsonKey(name: 'group-switches')  Map<String, bool> groupSwitches,  ProfileUsageStyle usageStyle,  ProfileBundle? bundle)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _Profile() when $default != null:
-return $default(_that.id,_that.label,_that.currentGroupName,_that.url,_that.lastUpdateDate,_that.autoUpdateDuration,_that.subscriptionInfo,_that.providerSubscriptions,_that.autoUpdate,_that.selectedMap,_that.unfoldSet,_that.overrideData,_that.isUpdating,_that.scriptId,_that.managed,_that.managedStyleApplied,_that.ageSecretKey,_that.groupSwitches,_that.usageStyle,_that.bundle);case _:
+return $default(_that.id,_that.label,_that.currentGroupName,_that.url,_that.lastUpdateDate,_that.autoUpdateDuration,_that.subscriptionInfo,_that.providerSubscriptions,_that.autoUpdate,_that.selectedMap,_that.unfoldSet,_that.overrideData,_that.isUpdating,_that.scriptId,_that.managed,_that.managedStyleApplied,_that.ageSecretKey,_that.skipCertVerify,_that.userAgent,_that.sendDeviceHeaders,_that.groupSwitches,_that.usageStyle,_that.bundle);case _:
   return orElse();
 
 }
@@ -499,10 +502,10 @@ return $default(_that.id,_that.label,_that.currentGroupName,_that.url,_that.last
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String? label,  String? currentGroupName,  String url,  DateTime? lastUpdateDate,  Duration autoUpdateDuration,  SubscriptionInfo? subscriptionInfo,  Map<String, SubscriptionInfo> providerSubscriptions,  bool autoUpdate,  SelectedMap selectedMap,  Set<String> unfoldSet,  OverrideData overrideData, @JsonKey(includeToJson: false, includeFromJson: false)  bool isUpdating,  String? scriptId,  bool managed,  bool managedStyleApplied,  String? ageSecretKey, @JsonKey(name: 'group-switches')  Map<String, bool> groupSwitches,  ProfileUsageStyle usageStyle,  ProfileBundle? bundle)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  String? label,  String? currentGroupName,  String url,  DateTime? lastUpdateDate,  Duration autoUpdateDuration,  SubscriptionInfo? subscriptionInfo,  Map<String, SubscriptionInfo> providerSubscriptions,  bool autoUpdate,  SelectedMap selectedMap,  Set<String> unfoldSet,  OverrideData overrideData, @JsonKey(includeToJson: false, includeFromJson: false)  bool isUpdating,  String? scriptId,  bool managed,  bool managedStyleApplied,  String? ageSecretKey,  bool skipCertVerify,  String? userAgent,  bool sendDeviceHeaders, @JsonKey(name: 'group-switches')  Map<String, bool> groupSwitches,  ProfileUsageStyle usageStyle,  ProfileBundle? bundle)  $default,) {final _that = this;
 switch (_that) {
 case _Profile():
-return $default(_that.id,_that.label,_that.currentGroupName,_that.url,_that.lastUpdateDate,_that.autoUpdateDuration,_that.subscriptionInfo,_that.providerSubscriptions,_that.autoUpdate,_that.selectedMap,_that.unfoldSet,_that.overrideData,_that.isUpdating,_that.scriptId,_that.managed,_that.managedStyleApplied,_that.ageSecretKey,_that.groupSwitches,_that.usageStyle,_that.bundle);case _:
+return $default(_that.id,_that.label,_that.currentGroupName,_that.url,_that.lastUpdateDate,_that.autoUpdateDuration,_that.subscriptionInfo,_that.providerSubscriptions,_that.autoUpdate,_that.selectedMap,_that.unfoldSet,_that.overrideData,_that.isUpdating,_that.scriptId,_that.managed,_that.managedStyleApplied,_that.ageSecretKey,_that.skipCertVerify,_that.userAgent,_that.sendDeviceHeaders,_that.groupSwitches,_that.usageStyle,_that.bundle);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -519,10 +522,10 @@ return $default(_that.id,_that.label,_that.currentGroupName,_that.url,_that.last
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String? label,  String? currentGroupName,  String url,  DateTime? lastUpdateDate,  Duration autoUpdateDuration,  SubscriptionInfo? subscriptionInfo,  Map<String, SubscriptionInfo> providerSubscriptions,  bool autoUpdate,  SelectedMap selectedMap,  Set<String> unfoldSet,  OverrideData overrideData, @JsonKey(includeToJson: false, includeFromJson: false)  bool isUpdating,  String? scriptId,  bool managed,  bool managedStyleApplied,  String? ageSecretKey, @JsonKey(name: 'group-switches')  Map<String, bool> groupSwitches,  ProfileUsageStyle usageStyle,  ProfileBundle? bundle)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  String? label,  String? currentGroupName,  String url,  DateTime? lastUpdateDate,  Duration autoUpdateDuration,  SubscriptionInfo? subscriptionInfo,  Map<String, SubscriptionInfo> providerSubscriptions,  bool autoUpdate,  SelectedMap selectedMap,  Set<String> unfoldSet,  OverrideData overrideData, @JsonKey(includeToJson: false, includeFromJson: false)  bool isUpdating,  String? scriptId,  bool managed,  bool managedStyleApplied,  String? ageSecretKey,  bool skipCertVerify,  String? userAgent,  bool sendDeviceHeaders, @JsonKey(name: 'group-switches')  Map<String, bool> groupSwitches,  ProfileUsageStyle usageStyle,  ProfileBundle? bundle)?  $default,) {final _that = this;
 switch (_that) {
 case _Profile() when $default != null:
-return $default(_that.id,_that.label,_that.currentGroupName,_that.url,_that.lastUpdateDate,_that.autoUpdateDuration,_that.subscriptionInfo,_that.providerSubscriptions,_that.autoUpdate,_that.selectedMap,_that.unfoldSet,_that.overrideData,_that.isUpdating,_that.scriptId,_that.managed,_that.managedStyleApplied,_that.ageSecretKey,_that.groupSwitches,_that.usageStyle,_that.bundle);case _:
+return $default(_that.id,_that.label,_that.currentGroupName,_that.url,_that.lastUpdateDate,_that.autoUpdateDuration,_that.subscriptionInfo,_that.providerSubscriptions,_that.autoUpdate,_that.selectedMap,_that.unfoldSet,_that.overrideData,_that.isUpdating,_that.scriptId,_that.managed,_that.managedStyleApplied,_that.ageSecretKey,_that.skipCertVerify,_that.userAgent,_that.sendDeviceHeaders,_that.groupSwitches,_that.usageStyle,_that.bundle);case _:
   return null;
 
 }
@@ -534,7 +537,7 @@ return $default(_that.id,_that.label,_that.currentGroupName,_that.url,_that.last
 @JsonSerializable()
 
 class _Profile implements Profile {
-  const _Profile({required this.id, this.label, this.currentGroupName, this.url = '', this.lastUpdateDate, required this.autoUpdateDuration, this.subscriptionInfo,  Map<String, SubscriptionInfo> providerSubscriptions = const {}, this.autoUpdate = true,  SelectedMap selectedMap = const {},  Set<String> unfoldSet = const {}, this.overrideData = const OverrideData(), @JsonKey(includeToJson: false, includeFromJson: false) this.isUpdating = false, this.scriptId, this.managed = false, this.managedStyleApplied = false, this.ageSecretKey, @JsonKey(name: 'group-switches')  Map<String, bool> groupSwitches = const {}, this.usageStyle = ProfileUsageStyle.bar, this.bundle}): _providerSubscriptions = providerSubscriptions,_selectedMap = selectedMap,_unfoldSet = unfoldSet,_groupSwitches = groupSwitches;
+  const _Profile({required this.id, this.label, this.currentGroupName, this.url = '', this.lastUpdateDate, required this.autoUpdateDuration, this.subscriptionInfo,  Map<String, SubscriptionInfo> providerSubscriptions = const {}, this.autoUpdate = true,  SelectedMap selectedMap = const {},  Set<String> unfoldSet = const {}, this.overrideData = const OverrideData(), @JsonKey(includeToJson: false, includeFromJson: false) this.isUpdating = false, this.scriptId, this.managed = false, this.managedStyleApplied = false, this.ageSecretKey, this.skipCertVerify = false, this.userAgent, this.sendDeviceHeaders = false, @JsonKey(name: 'group-switches')  Map<String, bool> groupSwitches = const {}, this.usageStyle = ProfileUsageStyle.bar, this.bundle}): _providerSubscriptions = providerSubscriptions,_selectedMap = selectedMap,_unfoldSet = unfoldSet,_groupSwitches = groupSwitches;
   factory _Profile.fromJson(Map<String, dynamic> json) => _$ProfileFromJson(json);
 
 @override final  String id;
@@ -572,6 +575,9 @@ class _Profile implements Profile {
 @override@JsonKey() final  bool managed;
 @override@JsonKey() final  bool managedStyleApplied;
 @override final  String? ageSecretKey;
+@override@JsonKey() final  bool skipCertVerify;
+@override final  String? userAgent;
+@override@JsonKey() final  bool sendDeviceHeaders;
  final  Map<String, bool> _groupSwitches;
 @override@JsonKey(name: 'group-switches') Map<String, bool> get groupSwitches {
   if (_groupSwitches is EqualUnmodifiableMapView) return _groupSwitches;
@@ -595,16 +601,16 @@ Map<String, dynamic> toJson() {
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is _Profile&&(identical(other.id, id) || other.id == id)&&(identical(other.label, label) || other.label == label)&&(identical(other.currentGroupName, currentGroupName) || other.currentGroupName == currentGroupName)&&(identical(other.url, url) || other.url == url)&&(identical(other.lastUpdateDate, lastUpdateDate) || other.lastUpdateDate == lastUpdateDate)&&(identical(other.autoUpdateDuration, autoUpdateDuration) || other.autoUpdateDuration == autoUpdateDuration)&&(identical(other.subscriptionInfo, subscriptionInfo) || other.subscriptionInfo == subscriptionInfo)&&const DeepCollectionEquality().equals(other._providerSubscriptions, _providerSubscriptions)&&(identical(other.autoUpdate, autoUpdate) || other.autoUpdate == autoUpdate)&&const DeepCollectionEquality().equals(other._selectedMap, _selectedMap)&&const DeepCollectionEquality().equals(other._unfoldSet, _unfoldSet)&&(identical(other.overrideData, overrideData) || other.overrideData == overrideData)&&(identical(other.isUpdating, isUpdating) || other.isUpdating == isUpdating)&&(identical(other.scriptId, scriptId) || other.scriptId == scriptId)&&(identical(other.managed, managed) || other.managed == managed)&&(identical(other.managedStyleApplied, managedStyleApplied) || other.managedStyleApplied == managedStyleApplied)&&(identical(other.ageSecretKey, ageSecretKey) || other.ageSecretKey == ageSecretKey)&&const DeepCollectionEquality().equals(other._groupSwitches, _groupSwitches)&&(identical(other.usageStyle, usageStyle) || other.usageStyle == usageStyle)&&(identical(other.bundle, bundle) || other.bundle == bundle));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is _Profile&&(identical(other.id, id) || other.id == id)&&(identical(other.label, label) || other.label == label)&&(identical(other.currentGroupName, currentGroupName) || other.currentGroupName == currentGroupName)&&(identical(other.url, url) || other.url == url)&&(identical(other.lastUpdateDate, lastUpdateDate) || other.lastUpdateDate == lastUpdateDate)&&(identical(other.autoUpdateDuration, autoUpdateDuration) || other.autoUpdateDuration == autoUpdateDuration)&&(identical(other.subscriptionInfo, subscriptionInfo) || other.subscriptionInfo == subscriptionInfo)&&const DeepCollectionEquality().equals(other._providerSubscriptions, _providerSubscriptions)&&(identical(other.autoUpdate, autoUpdate) || other.autoUpdate == autoUpdate)&&const DeepCollectionEquality().equals(other._selectedMap, _selectedMap)&&const DeepCollectionEquality().equals(other._unfoldSet, _unfoldSet)&&(identical(other.overrideData, overrideData) || other.overrideData == overrideData)&&(identical(other.isUpdating, isUpdating) || other.isUpdating == isUpdating)&&(identical(other.scriptId, scriptId) || other.scriptId == scriptId)&&(identical(other.managed, managed) || other.managed == managed)&&(identical(other.managedStyleApplied, managedStyleApplied) || other.managedStyleApplied == managedStyleApplied)&&(identical(other.ageSecretKey, ageSecretKey) || other.ageSecretKey == ageSecretKey)&&(identical(other.skipCertVerify, skipCertVerify) || other.skipCertVerify == skipCertVerify)&&(identical(other.userAgent, userAgent) || other.userAgent == userAgent)&&(identical(other.sendDeviceHeaders, sendDeviceHeaders) || other.sendDeviceHeaders == sendDeviceHeaders)&&const DeepCollectionEquality().equals(other._groupSwitches, _groupSwitches)&&(identical(other.usageStyle, usageStyle) || other.usageStyle == usageStyle)&&(identical(other.bundle, bundle) || other.bundle == bundle));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
-int get hashCode => Object.hashAll([runtimeType,id,label,currentGroupName,url,lastUpdateDate,autoUpdateDuration,subscriptionInfo,const DeepCollectionEquality().hash(_providerSubscriptions),autoUpdate,const DeepCollectionEquality().hash(_selectedMap),const DeepCollectionEquality().hash(_unfoldSet),overrideData,isUpdating,scriptId,managed,managedStyleApplied,ageSecretKey,const DeepCollectionEquality().hash(_groupSwitches),usageStyle,bundle]);
+int get hashCode => Object.hashAll([runtimeType,id,label,currentGroupName,url,lastUpdateDate,autoUpdateDuration,subscriptionInfo,const DeepCollectionEquality().hash(_providerSubscriptions),autoUpdate,const DeepCollectionEquality().hash(_selectedMap),const DeepCollectionEquality().hash(_unfoldSet),overrideData,isUpdating,scriptId,managed,managedStyleApplied,ageSecretKey,skipCertVerify,userAgent,sendDeviceHeaders,const DeepCollectionEquality().hash(_groupSwitches),usageStyle,bundle]);
 
 @override
 String toString() {
-  return 'Profile(id: $id, label: $label, currentGroupName: $currentGroupName, url: $url, lastUpdateDate: $lastUpdateDate, autoUpdateDuration: $autoUpdateDuration, subscriptionInfo: $subscriptionInfo, providerSubscriptions: $providerSubscriptions, autoUpdate: $autoUpdate, selectedMap: $selectedMap, unfoldSet: $unfoldSet, overrideData: $overrideData, isUpdating: $isUpdating, scriptId: $scriptId, managed: $managed, managedStyleApplied: $managedStyleApplied, ageSecretKey: $ageSecretKey, groupSwitches: $groupSwitches, usageStyle: $usageStyle, bundle: $bundle)';
+  return 'Profile(id: $id, label: $label, currentGroupName: $currentGroupName, url: $url, lastUpdateDate: $lastUpdateDate, autoUpdateDuration: $autoUpdateDuration, subscriptionInfo: $subscriptionInfo, providerSubscriptions: $providerSubscriptions, autoUpdate: $autoUpdate, selectedMap: $selectedMap, unfoldSet: $unfoldSet, overrideData: $overrideData, isUpdating: $isUpdating, scriptId: $scriptId, managed: $managed, managedStyleApplied: $managedStyleApplied, ageSecretKey: $ageSecretKey, skipCertVerify: $skipCertVerify, userAgent: $userAgent, sendDeviceHeaders: $sendDeviceHeaders, groupSwitches: $groupSwitches, usageStyle: $usageStyle, bundle: $bundle)';
 }
 
 
@@ -615,7 +621,7 @@ abstract mixin class _$ProfileCopyWith<$Res> implements $ProfileCopyWith<$Res> {
   factory _$ProfileCopyWith(_Profile value, $Res Function(_Profile) _then) = __$ProfileCopyWithImpl;
 @override @useResult
 $Res call({
- String id, String? label, String? currentGroupName, String url, DateTime? lastUpdateDate, Duration autoUpdateDuration, SubscriptionInfo? subscriptionInfo, Map<String, SubscriptionInfo> providerSubscriptions, bool autoUpdate, SelectedMap selectedMap, Set<String> unfoldSet, OverrideData overrideData,@JsonKey(includeToJson: false, includeFromJson: false) bool isUpdating, String? scriptId, bool managed, bool managedStyleApplied, String? ageSecretKey,@JsonKey(name: 'group-switches') Map<String, bool> groupSwitches, ProfileUsageStyle usageStyle, ProfileBundle? bundle
+ String id, String? label, String? currentGroupName, String url, DateTime? lastUpdateDate, Duration autoUpdateDuration, SubscriptionInfo? subscriptionInfo, Map<String, SubscriptionInfo> providerSubscriptions, bool autoUpdate, SelectedMap selectedMap, Set<String> unfoldSet, OverrideData overrideData,@JsonKey(includeToJson: false, includeFromJson: false) bool isUpdating, String? scriptId, bool managed, bool managedStyleApplied, String? ageSecretKey, bool skipCertVerify, String? userAgent, bool sendDeviceHeaders,@JsonKey(name: 'group-switches') Map<String, bool> groupSwitches, ProfileUsageStyle usageStyle, ProfileBundle? bundle
 });
 
 
@@ -632,7 +638,7 @@ class __$ProfileCopyWithImpl<$Res>
 
 /// Create a copy of Profile
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? label = freezed,Object? currentGroupName = freezed,Object? url = null,Object? lastUpdateDate = freezed,Object? autoUpdateDuration = null,Object? subscriptionInfo = freezed,Object? providerSubscriptions = null,Object? autoUpdate = null,Object? selectedMap = null,Object? unfoldSet = null,Object? overrideData = null,Object? isUpdating = null,Object? scriptId = freezed,Object? managed = null,Object? managedStyleApplied = null,Object? ageSecretKey = freezed,Object? groupSwitches = null,Object? usageStyle = null,Object? bundle = freezed,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? label = freezed,Object? currentGroupName = freezed,Object? url = null,Object? lastUpdateDate = freezed,Object? autoUpdateDuration = null,Object? subscriptionInfo = freezed,Object? providerSubscriptions = null,Object? autoUpdate = null,Object? selectedMap = null,Object? unfoldSet = null,Object? overrideData = null,Object? isUpdating = null,Object? scriptId = freezed,Object? managed = null,Object? managedStyleApplied = null,Object? ageSecretKey = freezed,Object? skipCertVerify = null,Object? userAgent = freezed,Object? sendDeviceHeaders = null,Object? groupSwitches = null,Object? usageStyle = null,Object? bundle = freezed,}) {
   return _then(_Profile(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,label: freezed == label ? _self.label : label // ignore: cast_nullable_to_non_nullable
@@ -651,7 +657,10 @@ as bool,scriptId: freezed == scriptId ? _self.scriptId : scriptId // ignore: cas
 as String?,managed: null == managed ? _self.managed : managed // ignore: cast_nullable_to_non_nullable
 as bool,managedStyleApplied: null == managedStyleApplied ? _self.managedStyleApplied : managedStyleApplied // ignore: cast_nullable_to_non_nullable
 as bool,ageSecretKey: freezed == ageSecretKey ? _self.ageSecretKey : ageSecretKey // ignore: cast_nullable_to_non_nullable
-as String?,groupSwitches: null == groupSwitches ? _self._groupSwitches : groupSwitches // ignore: cast_nullable_to_non_nullable
+as String?,skipCertVerify: null == skipCertVerify ? _self.skipCertVerify : skipCertVerify // ignore: cast_nullable_to_non_nullable
+as bool,userAgent: freezed == userAgent ? _self.userAgent : userAgent // ignore: cast_nullable_to_non_nullable
+as String?,sendDeviceHeaders: null == sendDeviceHeaders ? _self.sendDeviceHeaders : sendDeviceHeaders // ignore: cast_nullable_to_non_nullable
+as bool,groupSwitches: null == groupSwitches ? _self._groupSwitches : groupSwitches // ignore: cast_nullable_to_non_nullable
 as Map<String, bool>,usageStyle: null == usageStyle ? _self.usageStyle : usageStyle // ignore: cast_nullable_to_non_nullable
 as ProfileUsageStyle,bundle: freezed == bundle ? _self.bundle : bundle // ignore: cast_nullable_to_non_nullable
 as ProfileBundle?,
@@ -1233,7 +1242,7 @@ as int,
 /// @nodoc
 mixin _$ProfileBundle {
 
- List<BundleMember> get members; BundleReport get report; Map<String, String> get failures; bool get collapsed;
+ List<BundleMember> get members; BundleReport get report; Map<String, String> get failures; bool get collapsed; String? get scriptKey;
 /// Create a copy of ProfileBundle
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -1246,16 +1255,16 @@ $ProfileBundleCopyWith<ProfileBundle> get copyWith => _$ProfileBundleCopyWithImp
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is ProfileBundle&&const DeepCollectionEquality().equals(other.members, members)&&(identical(other.report, report) || other.report == report)&&const DeepCollectionEquality().equals(other.failures, failures)&&(identical(other.collapsed, collapsed) || other.collapsed == collapsed));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is ProfileBundle&&const DeepCollectionEquality().equals(other.members, members)&&(identical(other.report, report) || other.report == report)&&const DeepCollectionEquality().equals(other.failures, failures)&&(identical(other.collapsed, collapsed) || other.collapsed == collapsed)&&(identical(other.scriptKey, scriptKey) || other.scriptKey == scriptKey));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
-int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(members),report,const DeepCollectionEquality().hash(failures),collapsed);
+int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(members),report,const DeepCollectionEquality().hash(failures),collapsed,scriptKey);
 
 @override
 String toString() {
-  return 'ProfileBundle(members: $members, report: $report, failures: $failures, collapsed: $collapsed)';
+  return 'ProfileBundle(members: $members, report: $report, failures: $failures, collapsed: $collapsed, scriptKey: $scriptKey)';
 }
 
 
@@ -1266,7 +1275,7 @@ abstract mixin class $ProfileBundleCopyWith<$Res>  {
   factory $ProfileBundleCopyWith(ProfileBundle value, $Res Function(ProfileBundle) _then) = _$ProfileBundleCopyWithImpl;
 @useResult
 $Res call({
- List<BundleMember> members, BundleReport report, Map<String, String> failures, bool collapsed
+ List<BundleMember> members, BundleReport report, Map<String, String> failures, bool collapsed, String? scriptKey
 });
 
 
@@ -1283,13 +1292,14 @@ class _$ProfileBundleCopyWithImpl<$Res>
 
 /// Create a copy of ProfileBundle
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? members = null,Object? report = null,Object? failures = null,Object? collapsed = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? members = null,Object? report = null,Object? failures = null,Object? collapsed = null,Object? scriptKey = freezed,}) {
   return _then(ProfileBundle(
 members: null == members ? _self.members : members // ignore: cast_nullable_to_non_nullable
 as List<BundleMember>,report: null == report ? _self.report : report // ignore: cast_nullable_to_non_nullable
 as BundleReport,failures: null == failures ? _self.failures : failures // ignore: cast_nullable_to_non_nullable
 as Map<String, String>,collapsed: null == collapsed ? _self.collapsed : collapsed // ignore: cast_nullable_to_non_nullable
-as bool,
+as bool,scriptKey: freezed == scriptKey ? _self.scriptKey : scriptKey // ignore: cast_nullable_to_non_nullable
+as String?,
   ));
 }
 /// Create a copy of ProfileBundle
@@ -1383,10 +1393,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<BundleMember> members,  BundleReport report,  Map<String, String> failures,  bool collapsed)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<BundleMember> members,  BundleReport report,  Map<String, String> failures,  bool collapsed,  String? scriptKey)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _ProfileBundle() when $default != null:
-return $default(_that.members,_that.report,_that.failures,_that.collapsed);case _:
+return $default(_that.members,_that.report,_that.failures,_that.collapsed,_that.scriptKey);case _:
   return orElse();
 
 }
@@ -1404,10 +1414,10 @@ return $default(_that.members,_that.report,_that.failures,_that.collapsed);case 
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<BundleMember> members,  BundleReport report,  Map<String, String> failures,  bool collapsed)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<BundleMember> members,  BundleReport report,  Map<String, String> failures,  bool collapsed,  String? scriptKey)  $default,) {final _that = this;
 switch (_that) {
 case _ProfileBundle():
-return $default(_that.members,_that.report,_that.failures,_that.collapsed);case _:
+return $default(_that.members,_that.report,_that.failures,_that.collapsed,_that.scriptKey);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -1424,10 +1434,10 @@ return $default(_that.members,_that.report,_that.failures,_that.collapsed);case 
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<BundleMember> members,  BundleReport report,  Map<String, String> failures,  bool collapsed)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<BundleMember> members,  BundleReport report,  Map<String, String> failures,  bool collapsed,  String? scriptKey)?  $default,) {final _that = this;
 switch (_that) {
 case _ProfileBundle() when $default != null:
-return $default(_that.members,_that.report,_that.failures,_that.collapsed);case _:
+return $default(_that.members,_that.report,_that.failures,_that.collapsed,_that.scriptKey);case _:
   return null;
 
 }
@@ -1439,7 +1449,7 @@ return $default(_that.members,_that.report,_that.failures,_that.collapsed);case 
 @JsonSerializable()
 
 class _ProfileBundle implements ProfileBundle {
-  const _ProfileBundle({ List<BundleMember> members = const [], this.report = const BundleReport(),  Map<String, String> failures = const {}, this.collapsed = false}): _members = members,_failures = failures;
+  const _ProfileBundle({ List<BundleMember> members = const [], this.report = const BundleReport(),  Map<String, String> failures = const {}, this.collapsed = false, this.scriptKey}): _members = members,_failures = failures;
   factory _ProfileBundle.fromJson(Map<String, dynamic> json) => _$ProfileBundleFromJson(json);
 
  final  List<BundleMember> _members;
@@ -1458,6 +1468,7 @@ class _ProfileBundle implements ProfileBundle {
 }
 
 @override@JsonKey() final  bool collapsed;
+@override final  String? scriptKey;
 
 /// Create a copy of ProfileBundle
 /// with the given fields replaced by the non-null parameter values.
@@ -1472,16 +1483,16 @@ Map<String, dynamic> toJson() {
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is _ProfileBundle&&const DeepCollectionEquality().equals(other._members, _members)&&(identical(other.report, report) || other.report == report)&&const DeepCollectionEquality().equals(other._failures, _failures)&&(identical(other.collapsed, collapsed) || other.collapsed == collapsed));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is _ProfileBundle&&const DeepCollectionEquality().equals(other._members, _members)&&(identical(other.report, report) || other.report == report)&&const DeepCollectionEquality().equals(other._failures, _failures)&&(identical(other.collapsed, collapsed) || other.collapsed == collapsed)&&(identical(other.scriptKey, scriptKey) || other.scriptKey == scriptKey));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
-int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(_members),report,const DeepCollectionEquality().hash(_failures),collapsed);
+int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(_members),report,const DeepCollectionEquality().hash(_failures),collapsed,scriptKey);
 
 @override
 String toString() {
-  return 'ProfileBundle(members: $members, report: $report, failures: $failures, collapsed: $collapsed)';
+  return 'ProfileBundle(members: $members, report: $report, failures: $failures, collapsed: $collapsed, scriptKey: $scriptKey)';
 }
 
 
@@ -1492,7 +1503,7 @@ abstract mixin class _$ProfileBundleCopyWith<$Res> implements $ProfileBundleCopy
   factory _$ProfileBundleCopyWith(_ProfileBundle value, $Res Function(_ProfileBundle) _then) = __$ProfileBundleCopyWithImpl;
 @override @useResult
 $Res call({
- List<BundleMember> members, BundleReport report, Map<String, String> failures, bool collapsed
+ List<BundleMember> members, BundleReport report, Map<String, String> failures, bool collapsed, String? scriptKey
 });
 
 
@@ -1509,13 +1520,14 @@ class __$ProfileBundleCopyWithImpl<$Res>
 
 /// Create a copy of ProfileBundle
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? members = null,Object? report = null,Object? failures = null,Object? collapsed = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? members = null,Object? report = null,Object? failures = null,Object? collapsed = null,Object? scriptKey = freezed,}) {
   return _then(_ProfileBundle(
 members: null == members ? _self._members : members // ignore: cast_nullable_to_non_nullable
 as List<BundleMember>,report: null == report ? _self.report : report // ignore: cast_nullable_to_non_nullable
 as BundleReport,failures: null == failures ? _self._failures : failures // ignore: cast_nullable_to_non_nullable
 as Map<String, String>,collapsed: null == collapsed ? _self.collapsed : collapsed // ignore: cast_nullable_to_non_nullable
-as bool,
+as bool,scriptKey: freezed == scriptKey ? _self.scriptKey : scriptKey // ignore: cast_nullable_to_non_nullable
+as String?,
   ));
 }
 

@@ -56,6 +56,7 @@ _AppSettingProps _$AppSettingPropsFromJson(
   enableNavBarHapticFeedback:
       json['enableNavBarHapticFeedback'] as bool? ?? true,
   autoCheckUpdate: json['autoCheckUpdate'] as bool? ?? true,
+  autoDownloadUpdate: json['autoDownloadUpdate'] as bool? ?? true,
   showLabel: json['showLabel'] as bool? ?? false,
   disclaimerAccepted: json['disclaimerAccepted'] as bool? ?? false,
   minimizeOnExit: json['minimizeOnExit'] as bool? ?? true,
@@ -85,6 +86,14 @@ _AppSettingProps _$AppSettingPropsFromJson(
       : sidebarFlyoutEntriesSafeFromJson(json['sidebarFlyoutEntries'] as List?),
   dashboardTitle: json['dashboardTitle'] as String?,
   dashboardWatermark: json['dashboardWatermark'] as bool? ?? false,
+  dashboardPanel:
+      $enumDecodeNullable(
+        _$DashboardPanelEnumMap,
+        json['dashboardPanel'],
+        unknownValue: DashboardPanel.zashboard,
+      ) ??
+      DashboardPanel.zashboard,
+  dashboardPanelHttps: json['dashboardPanelHttps'] as bool? ?? true,
   toolboxTiles:
       (json['toolboxTiles'] as List<dynamic>?)
           ?.map((e) => e as String)
@@ -108,11 +117,16 @@ _AppSettingProps _$AppSettingPropsFromJson(
       : LocalPingOptions.fromJson(
           json['localPingOptions'] as Map<String, dynamic>,
         ),
+  tracerouteOptions: json['tracerouteOptions'] == null
+      ? const TracerouteOptions()
+      : TracerouteOptions.fromJson(
+          json['tracerouteOptions'] as Map<String, dynamic>,
+        ),
   mobileDashboardSizes:
       (json['mobileDashboardSizes'] as Map<String, dynamic>?)?.map(
         (k, e) => MapEntry(k, e as String),
       ) ??
-      const <String, String>{},
+      defaultAndroidDashboardSizes,
   desktopDashboardSizes:
       (json['desktopDashboardSizes'] as Map<String, dynamic>?)?.map(
         (k, e) => MapEntry(k, e as String),
@@ -157,6 +171,7 @@ Map<String, dynamic> _$AppSettingPropsToJson(_AppSettingProps instance) =>
       'startSwitchOffLabel': instance.startSwitchOffLabel,
       'enableNavBarHapticFeedback': instance.enableNavBarHapticFeedback,
       'autoCheckUpdate': instance.autoCheckUpdate,
+      'autoDownloadUpdate': instance.autoDownloadUpdate,
       'showLabel': instance.showLabel,
       'disclaimerAccepted': instance.disclaimerAccepted,
       'minimizeOnExit': instance.minimizeOnExit,
@@ -176,6 +191,8 @@ Map<String, dynamic> _$AppSettingPropsToJson(_AppSettingProps instance) =>
           .toList(),
       'dashboardTitle': instance.dashboardTitle,
       'dashboardWatermark': instance.dashboardWatermark,
+      'dashboardPanel': _$DashboardPanelEnumMap[instance.dashboardPanel]!,
+      'dashboardPanelHttps': instance.dashboardPanelHttps,
       'toolboxTiles': instance.toolboxTiles,
       'mrsTapAction': _$MrsTapActionEnumMap[instance.mrsTapAction]!,
       'mrsResolveDns': instance.mrsResolveDns,
@@ -183,6 +200,7 @@ Map<String, dynamic> _$AppSettingPropsToJson(_AppSettingProps instance) =>
       'ipRiskAlert': instance.ipRiskAlert,
       'iperfOptions': instance.iperfOptions,
       'localPingOptions': instance.localPingOptions,
+      'tracerouteOptions': instance.tracerouteOptions,
       'mobileDashboardSizes': instance.mobileDashboardSizes,
       'desktopDashboardSizes': instance.desktopDashboardSizes,
     };
@@ -201,6 +219,12 @@ const _$SidebarFlyoutDelayEnumMap = {
   SidebarFlyoutDelay.fast: 'fast',
   SidebarFlyoutDelay.standard: 'standard',
   SidebarFlyoutDelay.slow: 'slow',
+};
+
+const _$DashboardPanelEnumMap = {
+  DashboardPanel.zashboard: 'zashboard',
+  DashboardPanel.metacubexd: 'metacubexd',
+  DashboardPanel.yacd: 'yacd',
 };
 
 const _$MrsTapActionEnumMap = {
@@ -253,8 +277,6 @@ const _$MediaPlatformEnumMap = {
   MediaPlatform.tiktok: 'tiktok',
   MediaPlatform.iqiyi: 'iqiyi',
   MediaPlatform.crunchyroll: 'crunchyroll',
-  MediaPlatform.missav: 'missav',
-  MediaPlatform.ehentai: 'ehentai',
   MediaPlatform.tencent: 'tencent',
   MediaPlatform.alibaba: 'alibaba',
   MediaPlatform.netease: 'netease',
@@ -392,7 +414,8 @@ _VpnProps _$VpnPropsFromJson(Map<String, dynamic> json) => _VpnProps(
   storeFix: json['storeFix'] as bool? ?? false,
   networkFix: json['networkFix'] as bool? ?? false,
   loopbackProtection: json['loopbackProtection'] as bool? ?? false,
-  disableQuic: json['disableQuic'] as bool? ?? false,
+  disableQuic: json['disableQuic'] as bool? ?? true,
+  disableQuicBypassDirect: json['disableQuicBypassDirect'] as bool? ?? false,
   highPriorityNotification: json['highPriorityNotification'] as bool? ?? false,
   networkSpeedNotification: json['networkSpeedNotification'] as bool? ?? false,
   trayEnhancement: json['trayEnhancement'] as bool? ?? false,
@@ -435,6 +458,7 @@ Map<String, dynamic> _$VpnPropsToJson(_VpnProps instance) => <String, dynamic>{
   'networkFix': instance.networkFix,
   'loopbackProtection': instance.loopbackProtection,
   'disableQuic': instance.disableQuic,
+  'disableQuicBypassDirect': instance.disableQuicBypassDirect,
   'highPriorityNotification': instance.highPriorityNotification,
   'networkSpeedNotification': instance.networkSpeedNotification,
   'trayEnhancement': instance.trayEnhancement,
@@ -480,6 +504,8 @@ _NetworkProps _$NetworkPropsFromJson(Map<String, dynamic> json) =>
             json['profileSwitchMode'],
           ) ??
           ProfileSwitchMode.hotReload,
+      bypassDomainRevision:
+          (json['bypassDomainRevision'] as num?)?.toInt() ?? 1,
     );
 
 Map<String, dynamic> _$NetworkPropsToJson(
@@ -490,6 +516,7 @@ Map<String, dynamic> _$NetworkPropsToJson(
   'bypassPrivateRoute': instance.bypassPrivateRoute,
   'bypassPrivateRouteAddress': instance.bypassPrivateRouteAddress,
   'profileSwitchMode': _$ProfileSwitchModeEnumMap[instance.profileSwitchMode]!,
+  'bypassDomainRevision': instance.bypassDomainRevision,
 };
 
 const _$ProfileSwitchModeEnumMap = {
@@ -527,7 +554,7 @@ _ProxiesStyle _$ProxiesStyleFromJson(Map<String, dynamic> json) =>
           ) ??
           const {},
       concurrencyLimit: json['concurrencyLimit'] == null
-          ? maxDelayTestConcurrency
+          ? defaultDelayTestConcurrency
           : concurrencyLimitFromJson(json['concurrencyLimit']),
       autoStickyHeader: json['autoStickyHeader'] as bool? ?? false,
       showHiddenItems: json['showHiddenItems'] as bool? ?? false,
@@ -620,6 +647,104 @@ _TextScale _$TextScaleFromJson(Map<String, dynamic> json) => _TextScale(
 Map<String, dynamic> _$TextScaleToJson(_TextScale instance) =>
     <String, dynamic>{'enable': instance.enable, 'scale': instance.scale};
 
+_WallpaperProps _$WallpaperPropsFromJson(Map<String, dynamic> json) =>
+    _WallpaperProps(
+      file: json['file'] as String?,
+      effect:
+          $enumDecodeNullable(
+            _$WallpaperEffectEnumMap,
+            json['effect'],
+            unknownValue: WallpaperEffect.top,
+          ) ??
+          WallpaperEffect.top,
+      fade: (json['fade'] as num?)?.toDouble(),
+      blur: (json['blur'] as num?)?.toDouble(),
+      title: (json['title'] as num?)?.toDouble(),
+      opacity: (json['opacity'] as num?)?.toDouble(),
+      sidebar: (json['sidebar'] as num?)?.toDouble(),
+      sidebarStyle:
+          $enumDecodeNullable(
+            _$WallpaperSidebarEnumMap,
+            json['sidebarStyle'],
+            unknownValue: WallpaperSidebar.card,
+          ) ??
+          WallpaperSidebar.card,
+      navBar: (json['navBar'] as num?)?.toDouble(),
+      veil: (json['veil'] as num?)?.toDouble(),
+      legible: json['legible'] as bool? ?? true,
+      hiddenPages:
+          (json['hiddenPages'] as List<dynamic>?)
+              ?.map(
+                (e) => $enumDecode(
+                  _$WallpaperPageEnumMap,
+                  e,
+                  unknownValue: WallpaperPage.editor,
+                ),
+              )
+              .toSet() ??
+          const {WallpaperPage.editor},
+      focusX: (json['focusX'] as num?)?.toDouble() ?? 0.5,
+      focusY: (json['focusY'] as num?)?.toDouble() ?? 0.5,
+      separate: json['separate'] as bool? ?? false,
+      history:
+          (json['history'] as List<dynamic>?)
+              ?.map((e) => WallpaperProps.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          const [],
+    );
+
+Map<String, dynamic> _$WallpaperPropsToJson(_WallpaperProps instance) =>
+    <String, dynamic>{
+      'file': instance.file,
+      'effect': _$WallpaperEffectEnumMap[instance.effect]!,
+      'fade': instance.fade,
+      'blur': instance.blur,
+      'title': instance.title,
+      'opacity': instance.opacity,
+      'sidebar': instance.sidebar,
+      'sidebarStyle': _$WallpaperSidebarEnumMap[instance.sidebarStyle]!,
+      'navBar': instance.navBar,
+      'veil': instance.veil,
+      'legible': instance.legible,
+      'hiddenPages': instance.hiddenPages
+          .map((e) => _$WallpaperPageEnumMap[e]!)
+          .toList(),
+      'focusX': instance.focusX,
+      'focusY': instance.focusY,
+      'separate': instance.separate,
+      'history': instance.history,
+    };
+
+const _$WallpaperEffectEnumMap = {
+  WallpaperEffect.top: 'top',
+  WallpaperEffect.clear: 'clear',
+  WallpaperEffect.muted: 'muted',
+  WallpaperEffect.blur: 'blur',
+  WallpaperEffect.fade: 'fade',
+  WallpaperEffect.original: 'original',
+};
+
+const _$WallpaperSidebarEnumMap = {
+  WallpaperSidebar.card: 'card',
+  WallpaperSidebar.fade: 'fade',
+  WallpaperSidebar.none: 'none',
+};
+
+const _$WallpaperPageEnumMap = {
+  WallpaperPage.dashboard: 'dashboard',
+  WallpaperPage.proxyTab: 'proxyTab',
+  WallpaperPage.profileTab: 'profileTab',
+  WallpaperPage.toolTab: 'toolTab',
+  WallpaperPage.connections: 'connections',
+  WallpaperPage.logs: 'logs',
+  WallpaperPage.toolbox: 'toolbox',
+  WallpaperPage.tools: 'tools',
+  WallpaperPage.proxies: 'proxies',
+  WallpaperPage.profiles: 'profiles',
+  WallpaperPage.settings: 'settings',
+  WallpaperPage.editor: 'editor',
+};
+
 _ThemeProps _$ThemePropsFromJson(Map<String, dynamic> json) => _ThemeProps(
   primaryColor: (json['primaryColor'] as num?)?.toInt(),
   primaryColors:
@@ -639,9 +764,19 @@ _ThemeProps _$ThemePropsFromJson(Map<String, dynamic> json) => _ThemeProps(
   textScale: json['textScale'] == null
       ? const TextScale()
       : TextScale.fromJson(json['textScale'] as Map<String, dynamic>),
-  useDarkIcon: json['useDarkIcon'] as bool? ?? false,
   useHarmonyFont: json['useHarmonyFont'] as bool? ?? false,
+  usePhosphorIcons: json['usePhosphorIcons'] as bool? ?? true,
   invertTrayIcon: json['invertTrayIcon'] as bool? ?? false,
+  wallpaper: json['wallpaper'] == null
+      ? const WallpaperProps()
+      : WallpaperProps.fromJson(json['wallpaper'] as Map<String, dynamic>),
+  actionStyle:
+      $enumDecodeNullable(
+        _$ActionStyleEnumMap,
+        json['actionStyle'],
+        unknownValue: ActionStyle.plain,
+      ) ??
+      ActionStyle.plain,
 );
 
 Map<String, dynamic> _$ThemePropsToJson(_ThemeProps instance) =>
@@ -651,9 +786,11 @@ Map<String, dynamic> _$ThemePropsToJson(_ThemeProps instance) =>
       'themeMode': _$ThemeModeEnumMap[instance.themeMode]!,
       'schemeVariant': _$DynamicSchemeVariantEnumMap[instance.schemeVariant]!,
       'textScale': instance.textScale,
-      'useDarkIcon': instance.useDarkIcon,
       'useHarmonyFont': instance.useHarmonyFont,
+      'usePhosphorIcons': instance.usePhosphorIcons,
       'invertTrayIcon': instance.invertTrayIcon,
+      'wallpaper': instance.wallpaper,
+      'actionStyle': _$ActionStyleEnumMap[instance.actionStyle]!,
     };
 
 const _$ThemeModeEnumMap = {
@@ -672,6 +809,13 @@ const _$DynamicSchemeVariantEnumMap = {
   DynamicSchemeVariant.content: 'content',
   DynamicSchemeVariant.rainbow: 'rainbow',
   DynamicSchemeVariant.fruitSalad: 'fruitSalad',
+};
+
+const _$ActionStyleEnumMap = {
+  ActionStyle.plain: 'plain',
+  ActionStyle.circle: 'circle',
+  ActionStyle.group: 'group',
+  ActionStyle.capsule: 'capsule',
 };
 
 _ScriptProps _$ScriptPropsFromJson(Map<String, dynamic> json) => _ScriptProps(
@@ -741,6 +885,11 @@ _ManagedProps _$ManagedPropsFromJson(Map<String, dynamic> json) =>
               ?.map((e) => CustomRegion.fromJson(e as Map<String, dynamic>))
               .toList() ??
           const [],
+      rules:
+          (json['rules'] as List<dynamic>?)
+              ?.map((e) => Rule.fromJson(e as Map<String, dynamic>))
+              .toList() ??
+          const [],
     );
 
 Map<String, dynamic> _$ManagedPropsToJson(_ManagedProps instance) =>
@@ -752,6 +901,7 @@ Map<String, dynamic> _$ManagedPropsToJson(_ManagedProps instance) =>
       'removed': instance.removed,
       'regions': instance.regions,
       'customRegions': instance.customRegions,
+      'rules': instance.rules,
     };
 
 _Config _$ConfigFromJson(Map<String, dynamic> json) => _Config(
@@ -771,6 +921,8 @@ _Config _$ConfigFromJson(Map<String, dynamic> json) => _Config(
           .toList() ??
       const [],
   currentProfileId: json['currentProfileId'] as String?,
+  overrideDns: json['overrideDns'] as bool? ?? false,
+  nodeDns: json['nodeDns'] as bool? ?? true,
   overrideNtp: json['overrideNtp'] as bool? ?? false,
   overrideSniffer: json['overrideSniffer'] as bool? ?? false,
   overrideTunnel: json['overrideTunnel'] as bool? ?? false,
@@ -809,8 +961,15 @@ _Config _$ConfigFromJson(Map<String, dynamic> json) => _Config(
   managedProps: json['managedProps'] == null
       ? const ManagedProps()
       : ManagedProps.fromJson(json['managedProps'] as Map<String, dynamic>),
+  nodes:
+      (json['nodes'] as List<dynamic>?)
+          ?.map((e) => ProxyNode.fromJson(e as Map<String, dynamic>))
+          .toList() ??
+      const [],
   nodeExcludeFilter: json['nodeExcludeFilter'] as String? ?? '',
   healthCheckTimeout: (json['healthCheckTimeout'] as num?)?.toInt() ?? 5000,
+  testInterval: (json['testInterval'] as num?)?.toInt(),
+  testTolerance: (json['testTolerance'] as num?)?.toInt(),
 );
 
 Map<String, dynamic> _$ConfigToJson(_Config instance) => <String, dynamic>{
@@ -818,6 +977,8 @@ Map<String, dynamic> _$ConfigToJson(_Config instance) => <String, dynamic>{
   'profiles': instance.profiles,
   'hotKeyActions': instance.hotKeyActions,
   'currentProfileId': instance.currentProfileId,
+  'overrideDns': instance.overrideDns,
+  'nodeDns': instance.nodeDns,
   'overrideNtp': instance.overrideNtp,
   'overrideSniffer': instance.overrideSniffer,
   'overrideTunnel': instance.overrideTunnel,
@@ -832,6 +993,9 @@ Map<String, dynamic> _$ConfigToJson(_Config instance) => <String, dynamic>{
   'patchClashConfig': instance.patchClashConfig,
   'scriptProps': instance.scriptProps,
   'managedProps': instance.managedProps,
+  'nodes': instance.nodes,
   'nodeExcludeFilter': instance.nodeExcludeFilter,
   'healthCheckTimeout': instance.healthCheckTimeout,
+  'testInterval': instance.testInterval,
+  'testTolerance': instance.testTolerance,
 };

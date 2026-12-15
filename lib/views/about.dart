@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:ui';
 
 import 'package:bett_box/common/common.dart';
@@ -27,9 +28,11 @@ class AboutView extends StatelessWidget {
       title: appLocalizations.checkUpdate,
       needLoading: true,
     );
-    globalState.appController.checkUpdateResultHandle(
-      data: data,
-      handleError: true,
+    unawaited(
+      globalState.appController.checkUpdateResultHandle(
+        data: data,
+        handleError: true,
+      ),
     );
   }
 
@@ -180,16 +183,25 @@ class AboutView extends StatelessWidget {
         avatar: 'assets/images/avatars/suplzzz.jpg',
         name: 'suplzzz',
       ),
+      const Contributor(
+        avatar: 'assets/images/avatars/LancelotRar.jpg',
+        name: 'LancelotRar',
+      ),
+      const Contributor(
+        avatar: 'assets/images/avatars/iuuuuuuuu.jpg',
+        name: 'iuuuuuuuu',
+      ),
     ]..shuffle();
     return generateSection(
       separated: false,
       title: appLocalizations.otherContributors,
-      items: [ListItem(title: _ContributorsRow(contributors: contributors))],
+      items: [ListItem(title: _ContributorsWall(contributors: contributors))],
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final iconCacheSize = (48 * MediaQuery.devicePixelRatioOf(context)).ceil();
     final items = [
       ListTile(
         title: Column(
@@ -208,6 +220,8 @@ class AboutView extends StatelessWidget {
                           'assets/images/icon.png',
                           width: 48,
                           height: 48,
+                          cacheWidth: iconCacheSize,
+                          cacheHeight: iconCacheSize,
                         ),
                       ),
                       Column(
@@ -217,9 +231,16 @@ class AboutView extends StatelessWidget {
                             appName,
                             style: Theme.of(context).textTheme.headlineSmall,
                           ),
-                          Text(
-                            '${globalState.packageInfo.version}+${globalState.packageInfo.buildNumber}',
-                            style: Theme.of(context).textTheme.labelLarge,
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '${globalState.packageInfo.version}+${globalState.packageInfo.buildNumber}',
+                                style: Theme.of(context).textTheme.labelLarge,
+                              ),
+                              if (!AppIdentity.isStandard)
+                                const _BuildTagsHint(),
+                            ],
                           ),
                         ],
                       ),
@@ -254,23 +275,24 @@ class AboutView extends StatelessWidget {
   }
 }
 
-class Avatar extends StatelessWidget {
-  final Contributor contributor;
-
-  const Avatar({super.key, required this.contributor});
+class _BuildTagsHint extends StatelessWidget {
+  const _BuildTagsHint();
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        SizedBox(
-          width: 36,
-          height: 36,
-          child: CircleAvatar(foregroundImage: AssetImage(contributor.avatar)),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => context.showNotifier(
+        'Built with no_tailscale, no_easytier, no_zerotier, no_fake_tcp, no_gvisor',
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        child: Icon(
+          Icons.error_outline,
+          size: 16,
+          color: context.colorScheme.onSurfaceVariant,
         ),
-        const SizedBox(height: 4),
-        Text(contributor.name, style: context.textTheme.bodySmall),
-      ],
+      ),
     );
   }
 }
@@ -321,75 +343,168 @@ class _DeveloperModeDetectorState extends State<_DeveloperModeDetector> {
   }
 }
 
-class _ContributorsRow extends StatefulWidget {
+class _ContributorsWall extends StatefulWidget {
   final List<Contributor> contributors;
 
-  const _ContributorsRow({required this.contributors});
+  const _ContributorsWall({required this.contributors});
 
   @override
-  State<_ContributorsRow> createState() => _ContributorsRowState();
+  State<_ContributorsWall> createState() => _ContributorsWallState();
 }
 
-class _ContributorsRowState extends State<_ContributorsRow> {
-  final _controller = ScrollController();
+class _ContributorsWallState extends State<_ContributorsWall> {
+  static const _rows = 4;
+  static const _spacing = 54.0;
+  static const _base = 56.0;
+
+  ScrollController? _controller;
+  Contributor? _selected;
 
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
-  Shader _createEdgeShader(Rect rect) {
-    final position = _controller.hasClients ? _controller.position : null;
-    final hasBefore = position != null && position.extentBefore > 0;
-    final hasAfter = position == null || position.extentAfter > 0;
-    return LinearGradient(
-      colors: [
-        hasBefore ? Colors.transparent : Colors.white,
-        Colors.white,
-        Colors.white,
-        hasAfter ? Colors.transparent : Colors.white,
-      ],
-      stops: const [0, 0.1, 0.9, 1],
-    ).createShader(rect);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ScrollConfiguration(
-      behavior: ScrollConfiguration.of(context).copyWith(
-        scrollbars: false,
-        dragDevices: PointerDeviceKind.values.toSet(),
-      ),
-      child: MediaQuery.removePadding(
-        context: context,
-        removeLeft: true,
-        removeTop: true,
-        removeRight: true,
-        removeBottom: true,
-        child: Scrollbar(
-          controller: _controller,
-          thumbVisibility: true,
-          thickness: 4,
-          radius: const Radius.circular(2),
-          child: ShaderMask(
-            shaderCallback: _createEdgeShader,
-            blendMode: BlendMode.dstIn,
-            child: SingleChildScrollView(
-              controller: _controller,
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Wrap(
-                spacing: 24,
-                children: [
-                  for (final contributor in widget.contributors)
-                    Avatar(contributor: contributor),
-                ],
+  Widget _buildBubble(Contributor contributor, double opacity) {
+    final colorScheme = context.colorScheme;
+    final selected = identical(contributor, _selected);
+    return Opacity(
+      opacity: opacity,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: () => setState(() {
+            _selected = selected ? null : contributor;
+          }),
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: selected
+                    ? colorScheme.primary
+                    : colorScheme.outlineVariant.withValues(alpha: 0.6),
+                width: selected ? 2 : 0.5,
+              ),
+            ),
+            child: ClipOval(
+              child: Image.asset(
+                contributor.avatar,
+                fit: BoxFit.cover,
+                cacheWidth: (_base * MediaQuery.devicePixelRatioOf(context))
+                    .ceil(),
               ),
             ),
           ),
         ),
       ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = context.colorScheme;
+    final contributors = widget.contributors;
+    final columns = (contributors.length / _rows).ceil();
+    final rowHeight = _spacing * sqrt(3) / 2;
+    final height = rowHeight * (_rows - 1) + _base + 8;
+    final selected = _selected;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final viewport = constraints.maxWidth;
+        final padding = max(_base, viewport / 2 - _spacing);
+        final width = (columns - 0.5) * _spacing + padding * 2;
+        final reachX = viewport / 2;
+        final reachY = height / 2;
+        final controller = _controller ??= ScrollController(
+          initialScrollOffset: max(0, (width - viewport) / 2),
+        );
+        return Column(
+          children: [
+            ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context).copyWith(
+                scrollbars: false,
+                dragDevices: PointerDeviceKind.values.toSet(),
+              ),
+              child: SingleChildScrollView(
+                controller: controller,
+                scrollDirection: Axis.horizontal,
+                child: SizedBox(
+                  width: width,
+                  height: height,
+                  child: ListenableBuilder(
+                    listenable: controller,
+                    builder: (context, _) {
+                      final scroll = controller.hasClients
+                          ? controller.offset
+                          : controller.initialScrollOffset;
+                      final focus = scroll + viewport / 2;
+                      final bubbles = <(double, Widget)>[];
+                      for (var i = 0; i < contributors.length; i++) {
+                        final column = i ~/ _rows;
+                        final row = i % _rows;
+                        final x =
+                            padding +
+                            column * _spacing +
+                            (row.isOdd ? _spacing / 2 : 0);
+                        final y = _base / 2 + 4 + row * rowHeight;
+                        final dx = (x - focus) / reachX;
+                        final dy = (y - height / 2) / reachY;
+                        final t = sqrt(dx * dx + dy * dy * 0.5).clamp(0.0, 1.4);
+                        final scale = (1 - 0.7 * pow(t, 1.4)).clamp(0.22, 1.0);
+                        final size = _base * scale;
+                        bubbles.add((
+                          scale,
+                          Positioned(
+                            left: x - size / 2,
+                            top: y - size / 2,
+                            width: size,
+                            height: size,
+                            child: _buildBubble(
+                              contributors[i],
+                              (1.25 - t * 0.9).clamp(0.0, 1.0),
+                            ),
+                          ),
+                        ));
+                      }
+                      bubbles.sort((a, b) => a.$1.compareTo(b.$1));
+                      return Stack(
+                        children: [for (final bubble in bubbles) bubble.$2],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(
+              height: 32,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 200),
+                child: selected == null
+                    ? const SizedBox.shrink()
+                    : Container(
+                        key: ValueKey(selected),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: colorScheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Text(
+                          '❤️ ${selected.name}',
+                          style: context.textTheme.bodySmall?.copyWith(
+                            color: colorScheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -459,10 +574,10 @@ class _LinkTile extends StatelessWidget {
                     color: colorScheme.primary.opacity12,
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: Icon(icon, size: 19, color: colorScheme.primary),
+                  child: AppIcon(icon, size: 19, color: colorScheme.primary),
                 ),
                 const Spacer(),
-                Icon(
+                AppIcon(
                   external ? Icons.arrow_outward : Icons.arrow_forward,
                   size: 16,
                   color: colorScheme.onSurfaceVariant.opacity50,

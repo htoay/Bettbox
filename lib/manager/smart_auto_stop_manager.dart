@@ -4,7 +4,6 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:bett_box/common/common.dart';
 import 'package:bett_box/common/network_matcher.dart';
 import 'package:bett_box/plugins/service.dart';
-import 'package:bett_box/plugins/vpn.dart';
 import 'package:bett_box/providers/providers.dart';
 import 'package:bett_box/state.dart';
 import 'package:material_ui/material_ui.dart';
@@ -97,11 +96,6 @@ class _SmartAutoStopManagerState extends ConsumerState<SmartAutoStopManager> {
   }
 
   void _initConnectivityListener() {
-    // 鸿蒙没有 connectivity_plus 实现；网络变化改由原生 VpnPlugin 的
-    // networkChanged 事件驱动（_initNativeNetworkListener 已监听）
-    if (system.isOhos) {
-      return;
-    }
     _connectivitySubscription = Connectivity().onConnectivityChanged.listen((
       results,
     ) {
@@ -132,7 +126,7 @@ class _SmartAutoStopManagerState extends ConsumerState<SmartAutoStopManager> {
       await globalState.appController.savePreferences();
       await service?.requestSmartAutoStopCheck();
     } catch (e) {
-      commonPrint.warn('Smart Auto Stop: Request check error: $e');
+      commonPrint.warn('Request check failed: $e', module: 'AutoStop');
     }
   }
 
@@ -148,7 +142,7 @@ class _SmartAutoStopManagerState extends ConsumerState<SmartAutoStopManager> {
 
     Future.delayed(const Duration(milliseconds: 1000), () async {
       if (currentSequence != _checkSequence) {
-        commonPrint.debug('Smart Auto Stop: Skipping outdated network check');
+        commonPrint.debug('Outdated check skipped', module: 'AutoStop');
         return;
       }
       await _checkCurrentNetwork();
@@ -168,17 +162,8 @@ class _SmartAutoStopManagerState extends ConsumerState<SmartAutoStopManager> {
       if (networks.isEmpty) {
         _clearOverride();
       } else {
-        List<String> ips;
-        List<String> gateways;
-        if (system.isMobile) {
-          // 鸿蒙同样由原生 @ohos.net.connection 读取物理网络地址/网关
-          //（Dart 侧 utils.getLocalGateways 只支持 Linux/macOS/Windows）
-          ips = await _getNativeLocalIpAddresses();
-          gateways = await _getNativeLocalGateways();
-        } else {
-          ips = await _getDesktopLocalIpAddresses();
-          gateways = await _getDesktopLocalGateways();
-        }
+        final ips = await _getDesktopLocalIpAddresses();
+        final gateways = await _getDesktopLocalGateways();
         if (!mounted) return;
         final network = NetworkMatcher.networkKey(ips);
         if (_overridePending) {
@@ -188,7 +173,7 @@ class _SmartAutoStopManagerState extends ConsumerState<SmartAutoStopManager> {
           _overrideNetwork = null;
         }
         if (ips.isEmpty && gateways.isEmpty) {
-          commonPrint.debug('Smart Auto Stop: No IP/Gateway found. Skipping.');
+          commonPrint.debug('No IP or gateway, skipped', module: 'AutoStop');
           return;
         }
         shouldStop =
@@ -199,7 +184,8 @@ class _SmartAutoStopManagerState extends ConsumerState<SmartAutoStopManager> {
               rules: networks,
             );
         commonPrint.debug(
-          'SmartAutoStop: IPs=${ips.join(",")}, Gateways=${gateways.join(",")}, RuleMatch=$shouldStop, SmartStopped=$isSmartStopped',
+          'IP ${ips.join(',')} gateway ${gateways.join(',')} match $shouldStop',
+          module: 'AutoStop',
         );
       }
 
@@ -208,12 +194,12 @@ class _SmartAutoStopManagerState extends ConsumerState<SmartAutoStopManager> {
             ref.read(runTimeProvider) != null || globalState.isStart;
         if (isRunning) {
           ref.read(isSmartStoppedProvider.notifier).set(true);
-          commonPrint.log('Smart Auto Stop: Stopping ...');
+          commonPrint.log('Network matched, stopping', module: 'AutoStop');
           await _stopVpn();
         }
       } else if (!shouldStop && isSmartStopped) {
         ref.read(isSmartStoppedProvider.notifier).set(false);
-        commonPrint.log('Smart Auto Stop: Restarting ...');
+        commonPrint.log('Network unmatched, restarting', module: 'AutoStop');
         await _restartVpn();
       }
     });
@@ -228,7 +214,7 @@ class _SmartAutoStopManagerState extends ConsumerState<SmartAutoStopManager> {
     try {
       return await utils.getInterfaceIPv4Addresses();
     } catch (e) {
-      commonPrint.warn('Smart Auto Stop: Desktop IP error: $e');
+      commonPrint.warn('Read IP failed: $e', module: 'AutoStop');
       return [];
     }
   }
@@ -237,38 +223,9 @@ class _SmartAutoStopManagerState extends ConsumerState<SmartAutoStopManager> {
     try {
       return await utils.getLocalGateways();
     } catch (e) {
-      commonPrint.warn('Smart Auto Stop: Desktop gateway error: $e');
+      commonPrint.warn('Read gateway failed: $e', module: 'AutoStop');
       return [];
     }
-  }
-
-  // 上游 v1.19.8 把 getLocalIpAddresses/getLocalGateways 从 Service 迁到 Vpn
-  Future<List<String>> _getNativeLocalIpAddresses() async {
-    try {
-      final vpnInstance = vpn;
-      if (vpnInstance != null) {
-        final ips = await vpnInstance.getLocalIpAddresses();
-        if (ips.isNotEmpty) return ips;
-      }
-    } catch (e) {
-      commonPrint.warn('Smart Auto Stop: Native IP error: $e');
-    }
-    // Fallback to Flutter layer
-    final ip = await utils.getLocalIpAddress();
-    return ip != null ? [ip] : [];
-  }
-
-  Future<List<String>> _getNativeLocalGateways() async {
-    try {
-      final vpnInstance = vpn;
-      if (vpnInstance != null) {
-        final gateways = await vpnInstance.getLocalGateways();
-        if (gateways.isNotEmpty) return gateways;
-      }
-    } catch (e) {
-      commonPrint.warn('Smart Auto Stop: Native gateway error: $e');
-    }
-    return [];
   }
 
   Future<void> _stopVpn() async {

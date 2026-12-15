@@ -31,6 +31,20 @@ extension BuildContextExtension on BuildContext {
     animation.addStatusListener(listener);
   }
 
+  /// 鸿蒙工具链（flutter_ohos）的 MediaQuery 尚无 reduceMotion API（上游
+  /// v1.19.9 用 MediaQuery.reduceMotionOf/maybeReduceMotionOf 门控过渡动画），
+  /// 直接读 View 的 AccessibilityFeatures.reduceMotion，语义等价。
+  bool get reduceMotion {
+    try {
+      return View.of(this)
+          .platformDispatcher
+          .accessibilityFeatures
+          .reduceMotion;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void>? showNotifier(
     String text, {
     VoidCallback? onAction,

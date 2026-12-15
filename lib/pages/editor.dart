@@ -7,6 +7,7 @@ import 'package:bett_box/enum/enum.dart' hide Mode;
 import 'package:bett_box/models/common.dart';
 import 'package:bett_box/plugins/clipboard_ext.dart';
 import 'package:bett_box/providers/app.dart';
+import 'package:bett_box/providers/config.dart';
 import 'package:bett_box/state.dart';
 import 'package:bett_box/widgets/widgets.dart';
 import 'package:code_forge/code_forge.dart';
@@ -32,9 +33,35 @@ const double _kToolbarClearance = 72;
 
 final List<String> _emojiFontFallback = [FontFamily.twEmoji.value];
 
-class EditorPage extends ConsumerStatefulWidget {
+Map<int, FoldRange?> foldTopLevelExcept(String content, String key) {
+  final lines = content.split('\n');
+  final folds = <int, FoldRange?>{};
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i].trimRight();
+    if (line.isEmpty ||
+        line.startsWith(RegExp(r'[\s#]')) ||
+        !line.endsWith(':') ||
+        line == '$key:') {
+      continue;
+    }
+    var end = i;
+    for (var j = i + 1; j < lines.length; j++) {
+      final next = lines[j];
+      if (next.trim().isEmpty) continue;
+      if (!next.startsWith(RegExp(r'[ \t]'))) break;
+      end = j;
+    }
+    if (end > i) folds[i] = FoldRange(i, end)..isFolded = true;
+  }
+  return folds;
+}
+
+class EditorPage extends ConsumerStatefulWidget with WallpaperEditorTarget {
   final String title;
   final String content;
+  final String? contentPath;
+  final Future<String> Function()? contentLoader;
+  final String? expandedKey;
   final String? defaultContent;
   final List<Language> languages;
   final bool supportRemoteDownload;
@@ -42,6 +69,8 @@ class EditorPage extends ConsumerStatefulWidget {
   final bool readOnly;
   final bool delayedFocus;
   final bool simple;
+  final bool allowSaveUnmodified;
+  final VoidCallback? onHelp;
   final Function(BuildContext context, String title, String content)? onSave;
   final Future<bool> Function(BuildContext context)? onReset;
   final Future<bool> Function(
@@ -55,12 +84,17 @@ class EditorPage extends ConsumerStatefulWidget {
   const EditorPage({
     super.key,
     required this.title,
-    required this.content,
+    this.content = '',
+    this.contentPath,
+    this.contentLoader,
+    this.expandedKey,
     this.defaultContent,
     this.titleEditable = false,
     this.readOnly = false,
     this.delayedFocus = false,
     this.simple = false,
+    this.allowSaveUnmodified = false,
+    this.onHelp,
     this.onSave,
     this.onReset,
     this.onPop,
@@ -74,9 +108,9 @@ class EditorPage extends ConsumerStatefulWidget {
 }
 
 class _EditorPageState extends ConsumerState<EditorPage> {
-  late CodeForgeController _controller;
-  late _EditorFindController _findController;
-  late UndoRedoController _undoController;
+  CodeForgeController? _controller;
+  _EditorFindController? _findController;
+  late final UndoRedoController _undoController;
   late TextEditingController _titleController;
   late final FocusNode _titleFocusNode;
   late final FocusNode _saveButtonFocusNode;
@@ -97,29 +131,72 @@ class _EditorPageState extends ConsumerState<EditorPage> {
 
   bool get _disableSyntaxHighlight => widget.simple;
 
-  bool get _editorHasFocus => _controller.focusNode?.hasFocus ?? false;
+  bool get _editorHasFocus => _controller?.focusNode?.hasFocus ?? false;
 
-  late String _original = CodeForgeController.normalizeLineBreaks(
-    widget.content,
-  );
-  late final String? _defaultContent = widget.defaultContent == null
-      ? null
-      : CodeForgeController.normalizeLineBreaks(widget.defaultContent!);
-  int _loadedLength = 0;
+  DocumentSnapshot? _savedSnapshot;
+  DocumentSnapshot? _defaultSnapshot;
+  bool _savedMatchesDefault = true;
   int _checkedVersion = -1;
+  int _resetCheckedVersion = -1;
   bool _modified = false;
+  bool _canReset = false;
 
   bool get _isModified {
-    if (_isLoading) return false;
-    final version = _controller.contentVersion;
+    final controller = _controller;
+    final savedSnapshot = _savedSnapshot;
+    if (_isLoading || controller == null || savedSnapshot == null) {
+      return false;
+    }
+    if (controller.isComposingActive) return true;
+    final version = controller.contentVersion;
     if (version != _checkedVersion) {
       _checkedVersion = version;
-      _modified =
-          _controller.isComposingActive ||
-          _controller.length != _loadedLength ||
-          _controller.text != _original;
+      _modified = !controller.matchesSnapshot(savedSnapshot);
     }
     return _modified;
+  }
+
+  bool get _canResetToDefault {
+    final controller = _controller;
+    final defaultSnapshot = _defaultSnapshot;
+    if (_isLoading || controller == null || defaultSnapshot == null) {
+      return false;
+    }
+    if (!_savedMatchesDefault || controller.isComposingActive) return true;
+    final version = controller.contentVersion;
+    if (version != _resetCheckedVersion) {
+      _resetCheckedVersion = version;
+      _canReset = !controller.matchesSnapshot(defaultSnapshot);
+    }
+    return _canReset;
+  }
+
+  void _foldHaptic() {
+    if (system.isAndroid &&
+        ref.read(appSettingProvider).enableNavBarHapticFeedback) {
+      HapticFeedback.selectionClick();
+    }
+  }
+
+  CodeForgeController _initEditorControllers() {
+    final controller = CodeForgeController()
+      ..useSpaceAsTab = true
+      ..tabSize = 2
+      ..enableLocalSuggestions = !widget.readOnly && !widget.simple
+      ..onFoldToggled = _foldHaptic;
+    if (!widget.simple) {
+      final language = widget.languages.firstOrNull;
+      controller
+        ..lineCommentPrefix = switch (language) {
+          Language.yaml => '# ',
+          Language.javaScript => '// ',
+          _ => null,
+        }
+        ..blockComments = language == Language.javaScript;
+    }
+    _controller = controller;
+    _findController = _EditorFindController(controller);
+    return controller;
   }
 
   @override
@@ -160,21 +237,9 @@ class _EditorPageState extends ConsumerState<EditorPage> {
       },
     );
     _lineWrap = !widget.readOnly;
-    _controller = CodeForgeController();
-    _controller.useSpaceAsTab = true;
-    _controller.tabSize = 2;
-    _controller.enableLocalSuggestions = !widget.readOnly && !widget.simple;
-    if (!widget.simple) {
-      final language = widget.languages.firstOrNull;
-      _controller
-        ..lineCommentPrefix = switch (language) {
-          Language.yaml => '# ',
-          Language.javaScript => '// ',
-          _ => null,
-        }
-        ..blockComments = language == Language.javaScript;
+    if (isRustLibInitialized) {
+      _initEditorControllers();
     }
-    _findController = _EditorFindController(_controller);
     _undoController = UndoRedoController();
     _titleController = TextEditingController(text: widget.title);
 
@@ -183,16 +248,55 @@ class _EditorPageState extends ConsumerState<EditorPage> {
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
-      await _routeSettled();
-      if (!mounted) return;
-      _controller
-        ..text = widget.content
-        ..selection = const TextSelection.collapsed(offset: 0);
-      _loadedLength = _controller.length;
-      _checkedVersion = _controller.contentVersion;
+      final loader = widget.contentLoader;
+      final loading = loader == null
+          ? Future.value(widget.content)
+          : globalState.appController.safeRun(loader, silence: false);
+      final (_, ready, loaded) = await (
+        _routeSettled(),
+        ensureRustLib(),
+        loading,
+      ).wait;
+      if (!mounted || !ready) return;
+      if (loaded == null) {
+        Navigator.of(context).pop();
+        return;
+      }
+      final controller = _controller ?? _initEditorControllers();
+      final path = widget.contentPath;
+      if (path != null && path.isNotEmpty) {
+        final loaded = await globalState.appController.safeRun(() async {
+          await controller.loadFile(path);
+          return true;
+        });
+        if (!mounted) return;
+        if (loaded != true) {
+          Navigator.of(context).pop();
+          return;
+        }
+      } else {
+        controller.text = loaded;
+        if (widget.expandedKey case final key?) {
+          controller.foldings = foldTopLevelExcept(loaded, key);
+        }
+      }
+      controller.selection = const TextSelection.collapsed(offset: 0);
+      final saved = controller.saveSnapshot();
+      _savedSnapshot?.dispose();
+      _savedSnapshot = saved;
+      if (widget.defaultContent case final defaultContent?) {
+        final def = DocumentSnapshot.fromText(defaultContent);
+        _defaultSnapshot?.dispose();
+        _defaultSnapshot = def;
+        _savedMatchesDefault = controller.matchesSnapshot(def);
+      }
+      _checkedVersion = controller.contentVersion;
+      _resetCheckedVersion = controller.contentVersion;
+      _modified = false;
+      _canReset = !_savedMatchesDefault;
       setState(() => _isLoading = false);
       if (widget.delayedFocus) {
-        unawaited(_controller.focusNode?.requestFocusWhenIdle());
+        unawaited(controller.focusNode?.requestFocusWhenIdle());
       }
     });
   }
@@ -201,8 +305,9 @@ class _EditorPageState extends ConsumerState<EditorPage> {
   /// editor holds focus. Returns false so other handlers can take over.
   Future<bool> _handleNativePaste() async {
     if (widget.readOnly || widget.simple) return false;
-    if (!_editorHasFocus) return false;
-    await _controller.paste();
+    final controller = _controller;
+    if (controller == null || !_editorHasFocus) return false;
+    await controller.paste();
     return true;
   }
 
@@ -210,10 +315,12 @@ class _EditorPageState extends ConsumerState<EditorPage> {
   void dispose() {
     _hideSelectionToolbar?.call();
     _removePasteHandler?.call();
-    _controller.text = '';
-    _findController.dispose();
+    _savedSnapshot?.dispose();
+    _defaultSnapshot?.dispose();
+    _controller?.text = '';
+    _findController?.dispose();
     _undoController.dispose();
-    _controller.dispose();
+    _controller?.dispose();
     _titleController.dispose();
     _titleFocusNode.dispose();
     _saveButtonFocusNode.dispose();
@@ -224,46 +331,53 @@ class _EditorPageState extends ConsumerState<EditorPage> {
     return ListenableBuilder(
       listenable: Listenable.merge([
         _titleController,
-        _CodeForgeControllerListenable(_controller),
+        if (_controller case final controller?)
+          _CodeForgeControllerListenable(controller),
       ]),
       builder: (_, _) => builder(),
     );
   }
 
   void _handleSearch() {
-    _findController.show();
+    _findController?.show();
   }
 
   void _handleReplace() {
-    _findController.show(replace: true);
+    _findController?.show(replace: true);
   }
 
   void _handleSave(BuildContext context) {
     if (widget.onSave == null) return;
     if (widget.readOnly || widget.simple) return;
-    if (_isLoading) return;
-    final isNewScript = widget.title.isEmpty;
+    final controller = _controller;
+    if (_isLoading || controller == null) return;
+    final isNewScript = widget.title.isEmpty || widget.allowSaveUnmodified;
     if (!isNewScript && !_isModified && _titleController.text == widget.title) {
       return;
     }
-    widget.onSave!(context, _titleController.text, _controller.text);
+    widget.onSave!(context, _titleController.text, controller.text);
   }
 
   Future<void> _handleReset(BuildContext context) async {
-    final defaultContent = _defaultContent;
-    if (defaultContent == null || _isLoading) return;
+    final defaultContent = widget.defaultContent;
+    final controller = _controller;
+    if (defaultContent == null || _isLoading || controller == null) return;
     if (widget.onReset != null) {
       final ok = await widget.onReset!(context);
       if (!ok || !mounted) return;
     }
     _undoController.clear();
-    _controller
+    controller
       ..text = defaultContent
       ..selection = const TextSelection.collapsed(offset: 0);
-    _original = defaultContent;
-    _loadedLength = _controller.length;
-    _checkedVersion = _controller.contentVersion;
+    final saved = controller.saveSnapshot();
+    _savedSnapshot?.dispose();
+    _savedSnapshot = saved;
+    _savedMatchesDefault = true;
+    _checkedVersion = controller.contentVersion;
+    _resetCheckedVersion = controller.contentVersion;
     _modified = false;
+    _canReset = false;
     setState(() {});
   }
 
@@ -324,13 +438,14 @@ class _EditorPageState extends ConsumerState<EditorPage> {
 
   TextSpan? _magnifierLineSpan(int line, String text) {
     final highlighter = _highlighterForMagnifier;
-    if (_controller.blockComments) {
-      final version = _controller.contentVersion;
+    final controller = _controller;
+    if (controller != null && controller.blockComments) {
+      final version = controller.contentVersion;
       if (version != _magnifierCommentsVersion) {
         _magnifierCommentsVersion = version;
         _magnifierComments.reset();
       }
-      if (_magnifierComments.startsInside(_controller, line)) {
+      if (_magnifierComments.startsInside(controller, line)) {
         return highlighter.blockCommentSpan(text);
       }
     }
@@ -388,11 +503,11 @@ class _EditorPageState extends ConsumerState<EditorPage> {
         label: appLocalizations.search,
         onPressed: _handleSearch,
       ),
-      if (!request.readOnly && _controller.lineCommentPrefix != null)
+      if (!request.readOnly && _controller?.lineCommentPrefix != null)
         PopupMenuItemData(
           icon: Icons.code,
           label: appLocalizations.blockComment,
-          onPressed: _controller.toggleLineComment,
+          onPressed: _controller?.toggleLineComment,
         ),
       if (!request.isAllSelected)
         PopupMenuItemData(
@@ -474,6 +589,7 @@ class _EditorPageState extends ConsumerState<EditorPage> {
 
   VoidCallback _closeOnceOutdated(VoidCallback close) {
     final controller = _controller;
+    if (controller == null) return () {};
     final selection = controller.selection;
     final version = controller.contentVersion;
     final composition = controller.imeComposition;
@@ -513,10 +629,10 @@ class _EditorPageState extends ConsumerState<EditorPage> {
         return;
       }
       final res = utf8.decode(bytes);
-      _controller.replaceText(res);
+      _controller?.replaceText(res);
       return;
     }
-    final url = await globalState.showCommonDialog(
+    final url = await globalState.showCommonDialog<String>(
       child: InputDialog(
         title: appLocalizations.import,
         value: '',
@@ -536,7 +652,7 @@ class _EditorPageState extends ConsumerState<EditorPage> {
       return;
     }
     final res = await request.getTextResponseForUrl(url);
-    _controller.replaceText(res.data);
+    _controller?.replaceText(res.data as String);
     widget.onUrlImport?.call(url);
   }
 
@@ -584,9 +700,42 @@ class _EditorPageState extends ConsumerState<EditorPage> {
     ];
   }
 
+  Widget _buildTitleField(BuildContext context, bool readOnly) {
+    return TvTextField(
+      focusNode: _titleFocusNode,
+      builder: (tv) => TextField(
+        focusNode: tv.focusNode,
+        readOnly: tv.readOnly,
+        showCursor: tv.showCursor,
+        enabled: widget.titleEditable && !readOnly,
+        controller: _titleController,
+        textInputAction: TextInputAction.next,
+        onSubmitted: (_) {
+          _saveButtonFocusNode.requestFocus();
+        },
+        decoration: InputDecoration(
+          filled: false,
+          border: InputBorder.none,
+          enabledBorder: InputBorder.none,
+          focusedBorder: InputBorder.none,
+          disabledBorder: InputBorder.none,
+          errorBorder: InputBorder.none,
+          focusedErrorBorder: InputBorder.none,
+          contentPadding: EdgeInsets.zero,
+          hintText: appLocalizations.unnamed,
+        ),
+        style: pageTitleStyle(context),
+        autofocus: false,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isMobileView = ref.watch(isMobileViewProvider);
+    final actionStyle = ref.watch(
+      themeSettingProvider.select((state) => state.actionStyle),
+    );
     _updateStyles(context);
     final readOnly = widget.readOnly || widget.simple;
     final canReplace =
@@ -597,7 +746,8 @@ class _EditorPageState extends ConsumerState<EditorPage> {
       onPop: () async {
         if (globalState.isAndroidTV &&
             (_editorHasFocus || _titleFocusNode.hasFocus)) {
-          final isNewScript = widget.title.isEmpty;
+          final isNewScript =
+              widget.title.isEmpty || widget.allowSaveUnmodified;
           final hasChanges =
               isNewScript ||
               _isModified ||
@@ -612,13 +762,17 @@ class _EditorPageState extends ConsumerState<EditorPage> {
             return false;
           }
         }
-        if (widget.onPop == null) {
+        if (widget.onPop == null ||
+            _isLoading ||
+            (!_isModified &&
+                _titleController.text == widget.title &&
+                widget.title.isNotEmpty)) {
           return true;
         }
         final res = await widget.onPop!(
           context,
           _titleController.text,
-          _isLoading ? widget.content : _controller.text,
+          _controller?.text ?? widget.content,
         );
         if (res && context.mounted) {
           return true;
@@ -645,32 +799,44 @@ class _EditorPageState extends ConsumerState<EditorPage> {
           child: CommonScaffold(
             scrollEdgeFade: false,
             appBar: AppBar(
-              title: TextField(
-                focusNode: _titleFocusNode,
-                enabled: widget.titleEditable && !readOnly,
-                controller: _titleController,
-                textInputAction: TextInputAction.next,
-                onSubmitted: (_) {
-                  _saveButtonFocusNode.requestFocus();
-                },
-                decoration: InputDecoration(
-                  filled: false,
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
-                  disabledBorder: InputBorder.none,
-                  errorBorder: InputBorder.none,
-                  focusedErrorBorder: InputBorder.none,
-                  contentPadding: EdgeInsets.zero,
-                  hintText: appLocalizations.unnamed,
+              leading: genStyledLeading(context, null, actionStyle),
+              title: switch (widget.onHelp) {
+                null => _buildTitleField(context, readOnly),
+                final onHelp => Row(
+                  mainAxisSize: widget.titleEditable
+                      ? MainAxisSize.max
+                      : MainAxisSize.min,
+                  children: [
+                    if (widget.titleEditable)
+                      Expanded(child: _buildTitleField(context, readOnly))
+                    else
+                      Flexible(
+                        child: EmojiText(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: pageTitleStyle(context),
+                        ),
+                      ),
+                    const SizedBox(width: 4),
+                    IconButton(
+                      onPressed: onHelp,
+                      visualDensity: VisualDensity.compact,
+                      tooltip: appLocalizations.overlayHelp,
+                      icon: AppIcon(
+                        Icons.help_outline_rounded,
+                        size: 22,
+                        color: context.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
-                style: context.textTheme.titleLarge,
-                autofocus: false,
-              ),
-              actions: genActions([
+              },
+              actions: genStyledActions(context, [
                 if (widget.onSave != null && !readOnly)
                   _wrapTitleController(() {
-                    final isNewScript = widget.title.isEmpty;
+                    final isNewScript =
+                        widget.title.isEmpty || widget.allowSaveUnmodified;
                     final canSave =
                         !_isLoading &&
                         (isNewScript ||
@@ -703,25 +869,22 @@ class _EditorPageState extends ConsumerState<EditorPage> {
                           : null,
                       onPressed: canSave ? () => _handleSave(context) : null,
                       tooltip: appLocalizations.save,
-                      icon: const Icon(Icons.save_sharp),
+                      icon: const AppIcon(Icons.save_sharp),
                     );
                   }),
                 if (widget.supportRemoteDownload && !readOnly)
                   IconButton(
                     onPressed: _isLoading ? null : _handleImport,
                     tooltip: appLocalizations.download,
-                    icon: const Icon(Icons.arrow_downward),
+                    icon: const AppIcon(Icons.arrow_downward),
                   ),
-                if (_defaultContent != null && !readOnly)
+                if (widget.defaultContent != null && !readOnly)
                   _wrapTitleController(() {
-                    final canReset =
-                        !_isLoading &&
-                        (_controller.text != _defaultContent ||
-                            _original != _defaultContent);
+                    final canReset = _canResetToDefault;
                     return IconButton(
                       onPressed: canReset ? () => _handleReset(context) : null,
                       tooltip: appLocalizations.restoreBundled,
-                      icon: const Icon(Icons.restore),
+                      icon: const AppIcon(Icons.restore),
                     );
                   }),
                 ListenableBuilder(
@@ -735,7 +898,7 @@ class _EditorPageState extends ConsumerState<EditorPage> {
                                 open(offset: const Offset(-20, 20));
                               },
                         tooltip: appLocalizations.more,
-                        icon: const Icon(Icons.more_vert),
+                        icon: const AppIcon(Icons.more_vert),
                       );
                     },
                     popup: CommonPopupMenu(
@@ -749,76 +912,82 @@ class _EditorPageState extends ConsumerState<EditorPage> {
                     ),
                   ),
                 ),
-              ]),
+              ], actionStyle),
             ),
             body: Stack(
               children: [
                 if (!_isLoading)
-                  CodeForge(
-                    controller: _controller,
-                    findController: _findController,
-                    undoController: _undoController,
-                    readOnly: readOnly,
-                    lineWrap: _lineWrap,
-                    tabSize: 2,
-                    useSpaceAsTab: true,
-                    language: _languageMode(),
-                    editorTheme: _editorTheme,
-                    selectionStyle: _selectionStyle,
-                    textStyle: _textStyle,
-                    lineNumberStyle: _lineNumberStyle,
-                    innerPadding: const EdgeInsets.only(right: 16),
-                    zoom: _zoom,
-                    minZoom: _kMinEditorZoom,
-                    maxZoom: _kMaxEditorZoom,
-                    lineNumberMaxZoom: _kMaxLineNumberZoom,
-                    onZoomEnd: _commitZoom,
-                    onContextMenu: _showContextMenu,
-                    suggestionPopupBuilder: (_, details) =>
-                        CustomSingleChildLayout(
-                          delegate: CaretPopupLayout(
-                            caretRect: details.caretRect,
-                          ),
-                          child: EditorCompletionPopup(
-                            details: details,
-                            textStyle: _textStyle ?? const TextStyle(),
-                          ),
-                        ),
-                    gutterDividerColor:
-                        (_editorTheme['root']?.color ?? Colors.grey).withAlpha(
-                          50,
-                        ),
-                    magnifierBuilder: (context, _, magnifierInfo) =>
-                        EditorMagnifier(
-                          controller: _controller,
-                          magnifierInfo: magnifierInfo,
-                          lineSpan: _magnifierLineSpan,
-                          textStyle: _textStyle ?? const TextStyle(),
-                          backgroundColor:
-                              _editorTheme['root']?.backgroundColor ??
-                              context.colorScheme.surface,
-                          borderColor:
-                              _editorTheme['root']?.color ?? Colors.grey,
-                          caretColor: context.colorScheme.primary,
-                          selectionColor:
-                              _selectionStyle?.selectionColor ??
-                              context.colorScheme.primary.withAlpha(77),
-                        ),
-                    scrollbarBuilder: (context, details, child) => RawScrollbar(
-                      controller: details.controller,
-                      thickness: 8,
-                      minThumbLength: 48,
-                      radius: const Radius.circular(4),
-                      interactive: true,
-                      thumbColor: context.colorScheme.onSurface.withAlpha(100),
-                      child: _NoMouseDragScroll(child: child),
-                    ),
-                    finderBuilder: (context, controller) => FindPanel(
+                  if ((_controller, _findController) case (
+                    final controller?,
+                    final findController?,
+                  ))
+                    CodeForge(
                       controller: controller,
+                      findController: findController,
+                      undoController: _undoController,
                       readOnly: readOnly,
-                      isMobileView: isMobileView,
+                      lineWrap: _lineWrap,
+                      tabSize: 2,
+                      useSpaceAsTab: true,
+                      language: _languageMode(),
+                      editorTheme: _editorTheme,
+                      selectionStyle: _selectionStyle,
+                      textStyle: _textStyle,
+                      lineNumberStyle: _lineNumberStyle,
+                      innerPadding: const EdgeInsets.only(right: 16),
+                      zoom: _zoom,
+                      minZoom: _kMinEditorZoom,
+                      maxZoom: _kMaxEditorZoom,
+                      lineNumberMaxZoom: _kMaxLineNumberZoom,
+                      onZoomEnd: _commitZoom,
+                      onContextMenu: _showContextMenu,
+                      suggestionPopupBuilder: (_, details) =>
+                          CustomSingleChildLayout(
+                            delegate: CaretPopupLayout(
+                              caretRect: details.caretRect,
+                            ),
+                            child: EditorCompletionPopup(
+                              details: details,
+                              textStyle: _textStyle ?? const TextStyle(),
+                            ),
+                          ),
+                      gutterDividerColor:
+                          (_editorTheme['root']?.color ?? Colors.grey)
+                              .withAlpha(50),
+                      magnifierBuilder: (context, _, magnifierInfo) =>
+                          EditorMagnifier(
+                            controller: controller,
+                            magnifierInfo: magnifierInfo,
+                            lineSpan: _magnifierLineSpan,
+                            textStyle: _textStyle ?? const TextStyle(),
+                            backgroundColor:
+                                _editorTheme['root']?.backgroundColor ??
+                                context.colorScheme.surface,
+                            borderColor:
+                                _editorTheme['root']?.color ?? Colors.grey,
+                            caretColor: context.colorScheme.primary,
+                            selectionColor:
+                                _selectionStyle?.selectionColor ??
+                                context.colorScheme.primary.withAlpha(77),
+                          ),
+                      scrollbarBuilder: (context, details, child) =>
+                          RawScrollbar(
+                            controller: details.controller,
+                            thickness: 8,
+                            minThumbLength: 48,
+                            radius: const Radius.circular(4),
+                            interactive: true,
+                            thumbColor: context.colorScheme.onSurface.withAlpha(
+                              100,
+                            ),
+                            child: _NoMouseDragScroll(child: child),
+                          ),
+                      finderBuilder: (context, controller) => FindPanel(
+                        controller: controller,
+                        readOnly: readOnly,
+                        isMobileView: isMobileView,
+                      ),
                     ),
-                  ),
                 if (_isLoading)
                   Positioned.fill(
                     child: Container(
@@ -852,6 +1021,12 @@ class _EditorFindController extends FindController {
     if (value == isActive) return;
     super.isActive = value;
     isOpenNotifier.value = value;
+  }
+
+  @override
+  void dispose() {
+    isOpenNotifier.dispose();
+    super.dispose();
   }
 }
 
@@ -1010,7 +1185,7 @@ class FindPanel extends StatelessWidget implements PreferredSizeWidget {
               ),
               padding: const WidgetStatePropertyAll(EdgeInsets.all(0)),
             ),
-            icon: const Icon(Icons.close, size: 16),
+            icon: const AppIcon(Icons.close, size: 16),
           ),
         ],
       ),
@@ -1143,54 +1318,59 @@ class FindPanel extends StatelessWidget implements PreferredSizeWidget {
     final colorScheme = theme.colorScheme;
     return SizedBox(
       height: 36,
-      child: TextField(
-        maxLines: 1,
+      child: TvTextField(
         focusNode: focusNode,
-        style: context.textTheme.bodyMedium,
-        decoration: InputDecoration(
-          isDense: true,
-          filled: true,
-          fillColor: colorScheme.surface,
-          prefixIcon: prefixIcon != null
-              ? Icon(
-                  prefixIcon,
-                  size: 16,
-                  color: colorScheme.onSurfaceVariant.withAlpha(160),
-                )
-              : null,
-          prefixIconConstraints: const BoxConstraints(
-            minWidth: 32,
-            minHeight: 36,
-          ),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(
-              color: colorScheme.outlineVariant.withAlpha(100),
+        builder: (tv) => TextField(
+          focusNode: tv.focusNode,
+          readOnly: tv.readOnly,
+          showCursor: tv.showCursor,
+          maxLines: 1,
+          style: context.textTheme.bodyMedium,
+          decoration: InputDecoration(
+            isDense: true,
+            filled: true,
+            fillColor: colorScheme.surface,
+            prefixIcon: prefixIcon != null
+                ? AppIcon(
+                    prefixIcon,
+                    size: 16,
+                    color: colorScheme.onSurfaceVariant.withAlpha(160),
+                  )
+                : null,
+            prefixIconConstraints: const BoxConstraints(
+              minWidth: 32,
+              minHeight: 36,
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(
+                color: colorScheme.outlineVariant.withAlpha(100),
+              ),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(
+                color: colorScheme.outlineVariant.withAlpha(100),
+              ),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+              borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+            ),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 8,
+            ),
+            hintText: hintText,
+            hintStyle: context.textTheme.bodyMedium?.copyWith(
+              color: colorScheme.onSurfaceVariant.withAlpha(120),
             ),
           ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(
-              color: colorScheme.outlineVariant.withAlpha(100),
-            ),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
-          ),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 10,
-            vertical: 8,
-          ),
-          hintText: hintText,
-          hintStyle: context.textTheme.bodyMedium?.copyWith(
-            color: colorScheme.onSurfaceVariant.withAlpha(120),
-          ),
+          onSubmitted: (_) {
+            onSubmitted();
+          },
+          controller: controller,
         ),
-        onSubmitted: (_) {
-          onSubmitted();
-        },
-        controller: controller,
       ),
     );
   }
@@ -1248,7 +1428,7 @@ class FindPanel extends StatelessWidget implements PreferredSizeWidget {
         padding: WidgetStatePropertyAll(EdgeInsets.all(6)),
         minimumSize: WidgetStatePropertyAll(Size(28, 28)),
       ),
-      icon: Icon(icon, size: 18),
+      icon: AppIcon(icon, size: 18),
     );
   }
 }

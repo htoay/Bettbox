@@ -28,6 +28,7 @@ class ConnectivityManager extends StatefulWidget {
 }
 
 class _ConnectivityManagerState extends State<ConnectivityManager> {
+  // 鸿蒙无 connectivity_plus 实现（走原生回调），subscription 可能不初始化 → 保持可空
   StreamSubscription<List<ConnectivityResult>>? subscription;
   NativeEventCallback? nativeCallback;
 

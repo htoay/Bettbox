@@ -16,12 +16,14 @@ import 'package:bett_box/state.dart';
 import 'package:bett_box/widgets/dialog.dart';
 import 'package:bett_box/widgets/input.dart';
 import 'package:collection/collection.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path/path.dart';
+import 'package:path/path.dart' hide windows;
+import 'package:restart_app/restart_app.dart';
 import 'package:synchronized/synchronized.dart';
 import 'package:tray_manager/tray_manager.dart';
 
@@ -32,9 +34,17 @@ import 'common/archive.dart'
     show BackupPasswordException, decodeBackupArchive, restoreBackupFiles;
 import 'common/common.dart';
 import 'common/dav_client.dart';
+import 'common/profile_recovery.dart';
 import 'models/models.dart';
+import 'views/config/network.dart' show showVpnRestartTip;
 import 'views/profiles/override_profile.dart';
 import 'views/proxies/common.dart' show cancelDelayTests;
+
+class _RecoveryApplyException implements Exception {
+  const _RecoveryApplyException(this.error);
+
+  final Object error;
+}
 
 class AppController {
   int? lastProfileModified;
@@ -55,27 +65,37 @@ class AppController {
   int _coreGeneration = 0;
   int _setupGeneration = 0;
   String? _loadedProfileId;
+  String? _prunedOverlay;
   final Set<String> _updatingProfileIds = {};
   final Lock _bundleLock = Lock();
   final Set<String> _pendingBundleIds = {};
   final Set<String> _refreshingBundleIds = {};
   int _localNetworkId = 0;
   Timer? _idleGcTimer;
+  Timer? _expandedUpdateTimer;
   bool _isAutoBackupPending = false;
   bool _isAutoBackupRunning = false;
   bool _isAutoBackupSuppressed = false;
+  bool _autoStartPending = false;
 
   static const _autoBackupFingerprintKey = 'auto_backup_fingerprint';
 
   AppController(this.context, WidgetRef ref) : _ref = ref;
 
   DateTime _lastModeChangeTime = DateTime.fromMillisecondsSinceEpoch(0);
+  Mode? _appliedMode;
+
+  bool get _closeConnectionsOnSwitch => system.isAndroid
+      ? _ref.read(vpnSettingProvider).quickResponse
+      : _ref.read(appSettingProvider).closeConnections;
 
   void scheduleIdleGc({Duration delay = const Duration(seconds: 2)}) {
     _idleGcTimer?.cancel();
     _idleGcTimer = Timer(delay, () {
       _idleGcTimer = null;
-      unawaited(clashCore.requestGc(forceFreeOSMemory: true));
+      unawaited(
+        clashCore.requestGc(forceFreeOSMemory: true, purge: system.isAndroid),
+      );
     });
   }
 
@@ -108,7 +128,7 @@ class AppController {
   }
 
   void applyProfileDebounce({bool silence = false}) {
-    debouncer.call(FunctionTag.applyProfile, (silence) {
+    debouncer.call(FunctionTag.applyProfile, (bool silence) {
       applyProfile(silence: silence);
     }, args: [silence]);
   }
@@ -151,14 +171,14 @@ class AppController {
 
   Future<void> restartCore() {
     return _coreLifecycleLock.synchronized(() async {
-      _ref.read(isRestartingCoreProvider.notifier).state = true;
+      _ref.read(isRestartingCoreProvider.notifier).value = true;
       try {
         await _restartCore();
       } catch (err) {
         _reportCoreRestartFailure(err);
         rethrow;
       } finally {
-        _ref.read(isRestartingCoreProvider.notifier).state = false;
+        _ref.read(isRestartingCoreProvider.notifier).value = false;
       }
     });
   }
@@ -167,7 +187,7 @@ class AppController {
     bool setupConfig = true,
     bool refreshData = true,
   }) async {
-    commonPrint.log('restart core');
+    commonPrint.log('Restarting core');
     _invalidateCoreReads();
     _cancelDelayTests();
 
@@ -206,17 +226,24 @@ class AppController {
   }
 
   Future<void> updateStatus(bool isStart) {
+    _autoStartPending = false;
     return _coreLifecycleLock.synchronized(() => _updateStatus(isStart));
   }
 
   Future<void> _updateStatus(bool isStart) async {
     if (isStart) {
       await _fastStart();
+      if (globalState.isStart) {
+        final mode = _ref.read(patchClashConfigProvider).mode;
+        commonPrint.log('Proxy started in ${mode.name} mode');
+      }
       if (globalState.isStart && !_ref.read(runTimeProvider.notifier).isStart) {
         _ref.read(runTimeProvider.notifier).value = 0;
       }
+      unawaited(_autoDownloadAppUpdate());
     } else {
       await globalState.handleStop();
+      commonPrint.log('Proxy stopped');
       clashCore.resetTraffic();
       _ref.read(trafficsProvider.notifier).clear();
       _ref.read(totalTrafficProvider.notifier).value = Traffic();
@@ -228,7 +255,7 @@ class AppController {
   Future<void> _fastStart() async {
     final currentProfile = _ref.read(currentProfileProvider);
     if (currentProfile == null) {
-      commonPrint.warn('Fast start aborted: No active profile configured.');
+      commonPrint.warn('Start skipped, no profile selected');
       return;
     }
 
@@ -247,19 +274,12 @@ class AppController {
           }
           await globalState.handleStart([updateRunTime, updateTraffic]);
           if (res.data == true) {
-            Future.microtask(() async {
-              try {
-                await _updateClashConfig();
-              } catch (e) {
-                commonPrint.warn('FastStart desktop TUN update failed: $e');
-              }
-              _backgroundLoad();
-            });
+            _runAfterFastStart(_updateClashConfig);
           } else {
             _backgroundLoad();
           }
         } catch (e) {
-          commonPrint.warn('FastStart desktop auth error: $e');
+          commonPrint.warn('TUN authorization failed: $e');
           await globalState.handleStart([updateRunTime, updateTraffic]);
           _backgroundLoad();
         }
@@ -269,20 +289,15 @@ class AppController {
 
       await globalState.handleStart([updateRunTime, updateTraffic]);
 
-      Future.microtask(() async {
-        try {
-          final res = await _requestAdmin(true);
-          if (res.needRestart) {
-            await restartCore();
-            return;
-          }
-          if (res.data == true) {
-            await _updateClashConfig();
-          }
-        } catch (e) {
-          commonPrint.error('FastStart update config failed: $e');
+      _runAfterFastStart(() async {
+        final res = await _requestAdmin(true);
+        if (res.needRestart) {
+          await restartCore();
+          return;
         }
-        _backgroundLoad();
+        if (res.data == true) {
+          await _updateClashConfig();
+        }
       });
 
       _scheduleCheckIpRefresh();
@@ -292,10 +307,7 @@ class AppController {
     final needReapply = await _needsSetupConfig();
     if (needReapply) {
       final setupResult = await _quickSetupConfig();
-      if (setupResult != true) {
-        commonPrint.error('Fast start aborted: setupConfig failed');
-        return;
-      }
+      if (setupResult != true) return;
     }
 
     await globalState.handleStart([updateRunTime, updateTraffic]);
@@ -303,6 +315,22 @@ class AppController {
     _scheduleCheckIpRefresh();
 
     _backgroundLoad();
+  }
+
+  void _runAfterFastStart(Future<void> Function() action) {
+    Zone.root.run(() {
+      unawaited(
+        _coreLifecycleLock.synchronized(() async {
+          if (!globalState.isStart) return;
+          try {
+            await action();
+          } catch (e) {
+            commonPrint.warn('TUN update failed: $e');
+          }
+          _backgroundLoad();
+        }),
+      );
+    });
   }
 
   void _scheduleCheckIpRefresh() {
@@ -338,11 +366,9 @@ class AppController {
           _ref.read(groupsProvider.notifier).value = groups;
         }
 
-        await Future.delayed(const Duration(seconds: 2));
-        if (version != _backgroundLoadVersion) return;
-        await clashCore.requestGc(forceFreeOSMemory: true);
+        scheduleIdleGc();
       } catch (e) {
-        commonPrint.warn('Background load error: $e');
+        commonPrint.warn('Background load failed: $e');
       }
     });
   }
@@ -386,29 +412,32 @@ class AppController {
     final params = await globalState.getSetupParams(
       pathConfig: realPatchConfig,
     );
+    await globalState.stageColdStartScript(params.scriptedConfig);
     _cancelDelayTests();
     var result = await clashCore.setupConfig(params);
     var message = result.message;
     if (message.isNotEmpty && params.scriptedConfig.isNotEmpty) {
-      commonPrint.error('[Core] Scripted setup config failed: $message');
+      commonPrint.warn('Script config rejected: $message', module: 'Script');
       globalState.showNotifier(
         '${appLocalizations.profileParseErrorDesc}: $message',
       );
+      final managed = currentProfile.runsManagedScript;
       final fallbackScripted =
-          currentProfile.runsManagedScript &&
+          managed &&
               ManagedScript.syncedVersion(globalState.config.managedProps) !=
                   null
           ? await globalState.writeBundledManagedConfig(currentProfile)
           : '';
-      result = await clashCore.setupConfig(
-        params.copyWith(scriptedConfig: fallbackScripted),
-      );
-      message = result.message;
+      if (!managed || fallbackScripted.isNotEmpty) {
+        await globalState.stageColdStartScript(fallbackScripted);
+        result = await clashCore.setupConfig(
+          params.copyWith(scriptedConfig: fallbackScripted),
+        );
+        message = result.message;
+      }
     }
-    if (message.isNotEmpty) {
-      commonPrint.error('[Core] Setup config failed: $message');
-      throw message;
-    }
+    if (message.isNotEmpty) throw message;
+    _appliedMode = realPatchConfig.mode;
     _applyGlobalSelection(result.global);
     _loadedProfileId = currentProfile.id;
     if (system.isDesktop) {
@@ -419,7 +448,23 @@ class AppController {
       currentProfileProvider.select((state) => state?.profileLastModified),
     );
     _setupGeneration = _coreGeneration;
+    await globalState.commitColdStartScript(currentProfile.id);
+    _pruneOverlay();
     return true;
+  }
+
+  void _pruneOverlay() {
+    final ids = [
+      for (final node in _ref.read(nodesProvider))
+        if (node.isOverlay) node.id,
+    ];
+    final key = ids.join(',');
+    if (key == _prunedOverlay) return;
+    unawaited(
+      clashCore
+          .pruneOverlay(ids)
+          .then<void>((_) => _prunedOverlay = key, onError: (_) {}),
+    );
   }
 
   void _applyGlobalSelection(String global) {
@@ -532,14 +577,15 @@ class AppController {
         currentProfileId.value = updateId;
       } else {
         currentProfileId.value = null;
-        updateStatus(false);
+        unawaited(updateStatus(false));
       }
     }
   }
 
   Future<void> updateProviders() async {
-    final providers = await clashCore.getExternalProviders();
+    final providers = await _loadProviders();
     _syncProviderSubscriptions(providers);
+    _scheduleExpandedUpdate(providers);
     if (listEquals(_ref.read(providersProvider), providers)) return;
     _ref.read(providersProvider.notifier).value = providers;
   }
@@ -547,11 +593,123 @@ class AppController {
   void _setProviders(List<ExternalProvider> providers) {
     _ref.read(providersProvider.notifier).value = providers;
     _syncProviderSubscriptions(providers);
+    _scheduleExpandedUpdate(providers);
+  }
+
+  Profile? get _loadedProfile => _ref
+      .read(profilesProvider)
+      .getProfile(_loadedProfileId ?? _ref.read(currentProfileIdProvider));
+
+  Future<List<ExternalProvider>> _loadProviders() async {
+    final providers = await clashCore.getExternalProviders();
+    final profile = _loadedProfile;
+    if (profile == null || !profile.runsManagedScript) return providers;
+    final file = File(
+      join(await appPath.getProvidersDirPath(profile.id), 'expanded.json'),
+    );
+    if (!await file.exists()) return providers;
+    try {
+      final loaded = {
+        for (final provider in providers)
+          if (provider.type == 'Proxy') provider.name,
+      };
+      final expanded = (json.decode(await file.readAsString()) as List)
+          .map(
+            (item) => ExternalProvider.fromJson(item as Map<String, Object?>),
+          )
+          .where((provider) => !loaded.contains(provider.name));
+      return [...providers, ...expanded]
+        ..sort((a, b) => a.name.compareTo(b.name));
+    } catch (e) {
+      commonPrint.warn('Read expanded providers failed: $e', module: 'Profile');
+      return providers;
+    }
+  }
+
+  Future<String> updateExpandedProviders(
+    List<String> names, {
+    String? content,
+  }) async {
+    final profile = _loadedProfile;
+    if (profile == null || names.isEmpty) return '';
+    final messages = <String>[];
+    var changed = false;
+    for (final name in names) {
+      final provider = _ref
+          .read(providersProvider)
+          .firstWhereOrNull((item) => item.name == name);
+      if (provider != null) setProvider(provider.copyWith(isUpdating: true));
+      try {
+        if (await clashCore.updateExpandedProvider(
+          profile,
+          name,
+          content: content,
+        )) {
+          changed = true;
+        }
+      } catch (e) {
+        messages.add('$name: $e');
+      }
+    }
+    await updateProviders();
+    if (changed) applyProfileDebounce(silence: true);
+    return messages.join('\n');
+  }
+
+  void _scheduleExpandedUpdate(List<ExternalProvider> providers) {
+    _expandedUpdateTimer?.cancel();
+    _expandedUpdateTimer = null;
+    final due = providers
+        .map(_expandedDueAt)
+        .nonNulls
+        .sorted((a, b) => a.compareTo(b))
+        .firstOrNull;
+    if (due == null) return;
+    final delay = due.difference(DateTime.now());
+    _expandedUpdateTimer = Timer(
+      delay < const Duration(seconds: 30) ? const Duration(seconds: 30) : delay,
+      _autoUpdateExpandedProviders,
+    );
+  }
+
+  DateTime? _expandedDueAt(ExternalProvider provider) {
+    if (!provider.expanded ||
+        provider.vehicleType != 'HTTP' ||
+        provider.interval <= 0) {
+      return null;
+    }
+    return provider.updateAt.add(Duration(seconds: provider.interval));
+  }
+
+  Future<void> _autoUpdateExpandedProviders() async {
+    _expandedUpdateTimer = null;
+    if (!system.isDesktop && globalState.backgroundMode.value) return;
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    final providers = _ref.read(providersProvider);
+    final names = [
+      for (final provider in providers)
+        if (_expandedDueAt(provider)?.isBefore(deadline) ?? false)
+          provider.name,
+    ];
+    if (names.isEmpty) {
+      _scheduleExpandedUpdate(providers);
+      return;
+    }
+    final message = await updateExpandedProviders(names);
+    if (message.isEmpty) return;
+    commonPrint.warn(
+      'Update expanded providers failed: $message',
+      module: 'Profile',
+    );
+    _expandedUpdateTimer?.cancel();
+    _expandedUpdateTimer = Timer(
+      const Duration(minutes: 10),
+      _autoUpdateExpandedProviders,
+    );
   }
 
   void _syncProviderSubscriptions(List<ExternalProvider> providers) {
-    final profileId = _loadedProfileId ?? _ref.read(currentProfileIdProvider);
-    final profile = _ref.read(profilesProvider).getProfile(profileId);
+    final profile = _loadedProfile;
     if (profile == null || profile.bundle != null) return;
     final subscriptions = {
       for (final provider in providers)
@@ -589,13 +747,27 @@ class AppController {
       final modified = applyUnchanged
           ? null
           : await profile.profileLastModified;
-      final newProfile = await profile.update(validate: validate);
+      final name = profile.label ?? profile.id;
+      final Profile newProfile;
+      try {
+        newProfile = await profile.update(validate: validate);
+      } catch (e) {
+        commonPrint.error(
+          'Update $name failed: ${e.formatErrorLog}',
+          module: 'Profile',
+        );
+        rethrow;
+      }
+      commonPrint.log('Updated $name', module: 'Profile');
       _ref
           .read(profilesProvider.notifier)
           .setProfile(newProfile.copyWith(isUpdating: false));
       if (profile.id != _ref.read(currentProfileIdProvider)) return;
       if (modified != null && modified == await profile.profileLastModified) {
         return;
+      }
+      if (newProfile.runsManagedScript) {
+        globalState.providerRefreshProfileId = profile.id;
       }
       applyProfileDebounce(silence: true);
     } finally {
@@ -623,32 +795,43 @@ class AppController {
     required List<BundleMember> members,
     bool collapsed = false,
     ProfileUsageStyle usageStyle = ProfileUsageStyle.bar,
+    String? scriptId,
   }) {
     return _bundleLock.synchronized(() async {
       final profile = Profile.normal(label: label).copyWith(
         autoUpdate: false,
         usageStyle: usageStyle,
+        scriptId: scriptId,
         bundle: ProfileBundle(members: members, collapsed: collapsed),
       );
       await addProfile(await _generateBundle(profile, refresh: false));
     });
   }
 
-  Future<void> generateBundle(String id, {bool refresh = false}) {
+  Future<void> generateBundle(
+    String id, {
+    bool refresh = false,
+    Profile Function(Profile profile)? update,
+  }) {
     return _bundleLock.synchronized(() async {
-      final profile = _ref.read(profilesProvider).getProfile(id);
-      if (profile == null || profile.bundle == null) return;
+      final current = _ref.read(profilesProvider).getProfile(id);
+      if (current == null || current.bundle == null) return;
+      final profile = update?.call(current) ?? current;
       if (refresh) _refreshingBundleIds.add(id);
-      setProfile(profile.copyWith(isUpdating: true));
+      setProfile(current.copyWith(isUpdating: true));
       try {
         final file = File(await appPath.getProfilePath(id));
         final modified = await file.exists()
             ? (await file.stat()).modified
             : null;
         final generated = await _generateBundle(profile, refresh: refresh);
-        final latest = _ref.read(profilesProvider).getProfile(id);
+        final previous = _ref.read(profilesProvider).getProfile(id);
+        final latest = previous == null
+            ? null
+            : update?.call(previous) ?? previous;
         final latestBundle = latest?.bundle;
         if (latest == null || latestBundle == null) return;
+        final setup = _ref.read(needSetupProvider);
         setProfile(
           latest.copyWith(
             isUpdating: false,
@@ -657,10 +840,12 @@ class AppController {
             bundle: latestBundle.copyWith(
               report: generated.bundle?.report ?? latestBundle.report,
               failures: generated.bundle?.failures ?? const {},
+              scriptKey: generated.bundle?.scriptKey,
             ),
           ),
         );
         if (id != _ref.read(currentProfileIdProvider)) return;
+        if (_ref.read(needSetupProvider) != setup) return;
         if (modified != null && modified == (await file.stat()).modified) {
           return;
         }
@@ -675,23 +860,174 @@ class AppController {
     });
   }
 
+  Future<void> updateBundleScript(
+    String id,
+    String? scriptId, {
+    bool regenerate = false,
+  }) async {
+    final profile = _ref.read(profilesProvider).getProfile(id);
+    if (profile == null || profile.bundle == null) return;
+    if (scriptId != profile.scriptId) {
+      await generateBundle(
+        id,
+        update: (profile) => profile.copyWith(scriptId: scriptId),
+      );
+      return;
+    }
+    if (regenerate) await generateBundle(id);
+  }
+
+  Future<void> deleteScript(String label) async {
+    final id = _ref
+        .read(scriptStateProvider)
+        .scripts
+        .where((script) => script.label == label)
+        .firstOrNull
+        ?.id;
+    if (id == null) return;
+    try {
+      for (final profile in _ref.read(profilesProvider)) {
+        if (profile.bundle == null || profile.scriptId != id) continue;
+        await updateBundleScript(profile.id, null);
+      }
+    } finally {
+      _ref.read(scriptStateProvider.notifier).del(label);
+      final pending = <String>[];
+      for (final profile in _ref.read(profilesProvider)) {
+        if (profile.scriptId != id) continue;
+        _ref
+            .read(profilesProvider.notifier)
+            .updateProfile(profile.id, (p) => p.copyWith(scriptId: null));
+        if (profile.bundle != null) pending.add(profile.id);
+      }
+      scheduleBundles(pending);
+    }
+  }
+
+  void _repairBundleScripts() {
+    final scripts = _ref.read(scriptStateProvider);
+    for (final profile in _ref.read(profilesProvider)) {
+      if (profile.bundle == null || profile.scriptId == null) continue;
+      if (scripts.findScript(profile.scriptId) != null) continue;
+      unawaited(safeRun(() => updateBundleScript(profile.id, null)));
+    }
+    syncScriptBundles();
+  }
+
+  String _bundleScriptKey(Script script) =>
+      '${script.id}:${script.digest}:${json.encode(script.customOptions ?? const <String, bool>{})}';
+
+  void syncScriptBundles() {
+    final scripts = _ref.read(scriptStateProvider);
+    scheduleBundles([
+      for (final profile in _ref.read(profilesProvider))
+        if (profile.bundle case final bundle? when !profile.isManaged)
+          if (scripts.findScript(profile.scriptId) case final script?
+              when bundle.scriptKey != _bundleScriptKey(script))
+            profile.id,
+    ]);
+  }
+
   void updateManagedSetting(ManagedProps Function(ManagedProps state) builder) {
     _ref.read(managedSettingProvider.notifier).updateState(builder);
     generateAllBundles();
   }
 
+  ProxyNode _createNode(
+    Map<String, dynamic> proxy,
+    Set<String> names, {
+    String? warpId,
+    String? warpToken,
+  }) {
+    final base = proxy['name']?.toString() ?? '';
+    var name = base;
+    for (var index = 2; !names.add(name); index++) {
+      name = '$base $index';
+    }
+    return ProxyNode(
+      id: utils.uuidV4,
+      proxy: {...proxy, 'name': name},
+      warpId: warpId,
+      warpToken: warpToken,
+    );
+  }
+
+  Future<({List<Map<String, dynamic>> proxies, int invalid})> _parseNodes(
+    String text,
+  ) async {
+    final res = await clashCore.parseNodes(text);
+    final proxies = res['proxies'];
+    if (proxies is! List || proxies.isEmpty) {
+      if (res['unsupported'] == true) throw appLocalizations.overlayUnsupported;
+      final error = res['error']?.toString() ?? '';
+      throw error.isEmpty ? appLocalizations.nodeImportEmpty : error;
+    }
+    final invalid = res['invalid'];
+    return (
+      proxies: [
+        for (final item in proxies)
+          if (item is Map) Map<String, dynamic>.from(item),
+      ],
+      invalid: invalid is num ? invalid.toInt() : 0,
+    );
+  }
+
+  Future<({List<ProxyNode> nodes, int invalid})> parseNodes(String text) async {
+    final (:proxies, :invalid) = await _parseNodes(text);
+    final names = {for (final node in _ref.read(nodesProvider)) node.name};
+    return (
+      nodes: [for (final proxy in proxies) _createNode(proxy, names)],
+      invalid: invalid,
+    );
+  }
+
+  Future<ProxyNode> updateNodeProxy(ProxyNode node, String text) async {
+    final (:proxies, invalid: _) = await _parseNodes(text);
+    final names = {
+      for (final item in _ref.read(nodesProvider))
+        if (item.id != node.id) item.name,
+    };
+    final updated = node.copyWith(
+      proxy: _createNode(proxies.first, names).proxy,
+    );
+    _ref.read(nodesProvider.notifier).setNode(updated);
+    return updated;
+  }
+
+  Future<ProxyNode> registerWarp() async {
+    final res = await clashCore.registerWarp();
+    final proxy = res['proxy'];
+    if (proxy is! Map) {
+      final error = res['error']?.toString() ?? '';
+      throw error.isEmpty ? appLocalizations.registerWarpFailed : error;
+    }
+    final names = {for (final node in _ref.read(nodesProvider)) node.name};
+    return _createNode(
+      Map<String, dynamic>.from(proxy),
+      names,
+      warpId: res['id']?.toString(),
+      warpToken: res['token']?.toString(),
+    );
+  }
+
+  Future<int?> testNode(ProxyNode node, {String? dialer}) async {
+    final res = await clashCore.testNode(node.proxy, dialer: dialer);
+    final error = res['error']?.toString() ?? '';
+    final delay = res['delay'];
+    return error.isEmpty && delay is num && delay > 0 ? delay.toInt() : null;
+  }
+
   void generateAllBundles() {
     scheduleBundles([
       for (final profile in _ref.read(profilesProvider))
-        if (profile.bundle != null) profile.id,
+        if (profile.bundle != null && profile.isManaged) profile.id,
     ]);
   }
 
   Future<void> checkManagedScriptVersionUpgrade() async {
-    final currentVersion = ManagedScript.version(
-      _ref.read(managedSettingProvider),
-    );
-    if (currentVersion.isEmpty) return;
+    final digest = ManagedScript.version(_ref.read(managedSettingProvider));
+    if (digest.isEmpty) return;
+    final currentVersion = '$scriptCacheVersion:$digest';
     final prefs = await preferences.sharedPreferencesCompleter.future;
     final lastVersion = prefs?.getString(lastManagedScriptVersionKey);
     if (lastVersion == currentVersion) return;
@@ -725,7 +1061,8 @@ class AppController {
       } catch (e) {
         final label = _ref.read(profilesProvider).getProfile(id)?.label ?? id;
         commonPrint.error(
-          '[Bundle] Failed to generate $label: ${e.formatErrorLog}',
+          'Generate $label failed: ${e.formatErrorLog}',
+          module: 'Profile',
         );
         globalState.showNotifier('$label: ${e.formatError}');
       }
@@ -815,17 +1152,16 @@ class AppController {
         if (target == null || target.type != ProfileType.url) continue;
         try {
           await updateProfile(target);
-        } catch (e) {
-          commonPrint.error(
-            '[Bundle] Failed to update ${target.label ?? target.id}: ${e.formatErrorLog}',
-          );
-        }
+        } catch (_) {}
       }
     }
     final profiles = _ref.read(profilesProvider);
-    final script = await ManagedScript.script(
-      _ref.read(managedSettingProvider),
-    );
+    final script = profile.isManaged
+        ? await ManagedScript.script(
+            _ref.read(managedSettingProvider),
+            nodeNames: _ref.read(nodesProvider).regionNodeNames,
+          )
+        : _ref.read(scriptStateProvider).findScript(profile.scriptId);
     final inputs = <({String prefix, String path})>[];
     final failures = <String, String>{};
     final files = <File>[];
@@ -834,12 +1170,15 @@ class AppController {
         final target = profiles.getProfile(member.id);
         if (target == null) continue;
         try {
-          final path = await globalState.writeScriptedConfig(
-            target,
-            script,
-            managed: true,
-            refresh: refresh,
-          );
+          final path = script == null
+              ? await globalState.writeExpandedConfig(target, refresh: refresh)
+              : await globalState.writeScriptedConfig(
+                  target,
+                  script,
+                  managed: profile.isManaged,
+                  expandProviders: true,
+                  refresh: refresh,
+                );
           files.add(File(path));
           inputs.add((
             prefix: member.prefix ?? bundlePrefixOf(target.label ?? target.id),
@@ -860,6 +1199,7 @@ class AppController {
         output: await appPath.getProfilePath(profile.id),
         members: inputs,
         setup: await globalState.buildValidateParams(profile),
+        nodesOnly: script == null,
       );
       return profile.copyWith(
         lastUpdateDate: DateTime.now(),
@@ -867,7 +1207,13 @@ class AppController {
           profile,
           _ref.read(profilesProvider),
         ),
-        bundle: profile.bundle?.copyWith(report: report, failures: failures),
+        bundle: profile.bundle?.copyWith(
+          report: report,
+          failures: failures,
+          scriptKey: script == null || profile.isManaged
+              ? null
+              : _bundleScriptKey(script),
+        ),
       );
     } finally {
       for (final file in files) {
@@ -992,6 +1338,14 @@ class AppController {
       updateParams.copyWith.tun(enable: realTunEnable),
     );
     if (message.isNotEmpty) throw message;
+    final previousMode = _appliedMode;
+    _appliedMode = updateParams.mode;
+    if (previousMode != null &&
+        previousMode != updateParams.mode &&
+        globalState.isStart &&
+        _closeConnectionsOnSwitch) {
+      await clashCore.closeConnections();
+    }
 
     if (system.isDesktop) {
       final prefs = await preferences.sharedPreferencesCompleter.future;
@@ -1012,6 +1366,7 @@ class AppController {
         case AuthorizeCode.none:
           break;
         case AuthorizeCode.error:
+          commonPrint.warn('TUN disabled, authorization failed');
           globalState.showNotifier(
             appLocalizations.tunEnableRequireAdmin,
             actionLabel: appPath.isPortable ? appLocalizations.restart : null,
@@ -1038,16 +1393,10 @@ class AppController {
 
   Future<void> _applyProfile() async {
     _invalidateCoreReads();
-    unawaited(
-      clashCore.requestGc().then<void>(
-        (_) {},
-        onError: (Object e) => commonPrint.debug('requestGc ignored: $e'),
-      ),
-    );
     final configured = await _setupCoreConfig();
     if (!configured) return;
     _ref.read(delayDataSourceProvider.notifier).clear();
-    _setProviders(await clashCore.getExternalProviders());
+    _setProviders(await _loadProviders());
     await updateGroups();
     scheduleIdleGc();
   }
@@ -1058,6 +1407,7 @@ class AppController {
         try {
           await _applyProfile();
         } catch (err) {
+          commonPrint.error('Apply profile failed: ${err.formatErrorLog}');
           globalState.showNotifier(err.toString());
           rethrow;
         }
@@ -1072,7 +1422,7 @@ class AppController {
   Future<void> handleChangeProfile({bool hardRestart = false}) {
     return _coreLifecycleLock.synchronized(() async {
       if (hardRestart) {
-        _ref.read(isRestartingCoreProvider.notifier).state = true;
+        _ref.read(isRestartingCoreProvider.notifier).value = true;
         try {
           await _restartCore();
           _ref.read(delayDataSourceProvider.notifier).clear();
@@ -1080,7 +1430,7 @@ class AppController {
           _reportCoreRestartFailure(err);
           rethrow;
         } finally {
-          _ref.read(isRestartingCoreProvider.notifier).state = false;
+          _ref.read(isRestartingCoreProvider.notifier).value = false;
         }
       } else {
         if (system.isMobile) {
@@ -1092,6 +1442,7 @@ class AppController {
         try {
           await _applyProfile();
         } catch (err) {
+          commonPrint.error('Switch profile failed: ${err.formatErrorLog}');
           _ref.read(currentProfileIdProvider.notifier).value = prevProfileId;
           try {
             await _applyProfile();
@@ -1102,7 +1453,7 @@ class AppController {
         await clashCore.flushFakeIP();
         await clashCore.flushDnsCache();
       }
-      _ref.read(logsProvider.notifier).value = FixedList(maxLogLength);
+      _ref.read(logsProvider.notifier).clearCoreLogs();
       _ref.read(requestsProvider.notifier).value = FixedList(maxLength);
       globalState.computeHeightMapCache = {};
       addCheckIpNumDebounce();
@@ -1111,7 +1462,7 @@ class AppController {
 
   void _reportCoreRestartFailure(Object error) {
     final message = error.formatError;
-    commonPrint.error('[Core] Restart failed: ${error.formatErrorLog}');
+    commonPrint.error('Restart core failed: ${error.formatErrorLog}');
     globalState.showNotifier('${appLocalizations.restartCoreTitle}: $message');
   }
 
@@ -1136,11 +1487,7 @@ class AppController {
       if (!_isProfileUpdateNeeded(profile)) continue;
       try {
         await updateProfile(profile, validate: false, applyUnchanged: false);
-      } catch (e) {
-        commonPrint.error(
-          '[AutoUpdate] Failed to update ${profile.label ?? profile.id}: ${e.formatErrorLog}',
-        );
-      }
+      } catch (_) {}
     }
   }
 
@@ -1151,22 +1498,13 @@ class AppController {
       profilesToUpdate.add(profile);
     }
     if (profilesToUpdate.isNotEmpty) {
-      var updated = false;
       for (final profile in profilesToUpdate) {
         try {
           await updateProfile(profile, validate: false, applyUnchanged: false);
-          updated = true;
-        } catch (e) {
-          commonPrint.error(
-            '[MissedUpdate] Failed to update ${profile.label ?? profile.id}: ${e.formatErrorLog}',
-          );
-        }
+        } catch (_) {}
         if (profilesToUpdate.length > 1) {
           await Future.delayed(const Duration(seconds: 2));
         }
-      }
-      if (updated) {
-        commonPrint.log('Updating external providers');
       }
     }
 
@@ -1175,11 +1513,11 @@ class AppController {
 
   Future<void> _syncExternalProviders() async {
     try {
-      final providers = await clashCore.getExternalProviders();
+      final providers = await _loadProviders();
       if (providers.isEmpty) return;
       _setProviders(providers);
     } catch (e) {
-      commonPrint.warn('[Sync] Failed to sync external providers: $e');
+      commonPrint.warn('Sync providers failed: $e', module: 'Profile');
     }
   }
 
@@ -1216,7 +1554,7 @@ class AppController {
         ? const Duration(seconds: 2)
         : const Duration(seconds: 3);
     if (currentGroups.isNotEmpty) {
-      commonPrint.warn('updateGroups error: $e');
+      commonPrint.warn('Update groups failed: $e');
       return;
     }
 
@@ -1236,7 +1574,7 @@ class AppController {
 
   Future<void> _updateGroups() async {
     if (_isUpdatingGroups) {
-      commonPrint.debug('updateGroups already in progress, skipping');
+      commonPrint.debug('Update groups busy, skipped');
       return;
     }
     _isUpdatingGroups = true;
@@ -1271,7 +1609,7 @@ class AppController {
           }
         }
       } catch (e) {
-        commonPrint.warn('Failed to sync active mode: $e');
+        commonPrint.warn('Sync mode failed: $e');
       }
 
       final currentProfile = _ref.read(currentProfileProvider);
@@ -1375,17 +1713,14 @@ class AppController {
       }
       try {
         await updateProfile(profile);
-      } catch (e) {
-        commonPrint.error(
-          '[UpdateProfiles] Failed to update ${profile.label ?? profile.id}: ${e.formatErrorLog}',
-        );
-      }
+      } catch (_) {}
     }
   }
 
   Future<void> savePreferences() async {
     debouncer.cancel(FunctionTag.savePreferences);
     await preferences.saveConfig(globalState.config);
+    await globalState.syncColdStart();
   }
 
   Future<void> changeProxy({
@@ -1395,10 +1730,7 @@ class AppController {
     await clashCore.changeProxy(
       ChangeProxyParams(groupName: groupName, proxyName: proxyName),
     );
-    final closeConnections = system.isAndroid
-        ? _ref.read(vpnSettingProvider).quickResponse
-        : _ref.read(appSettingProvider).closeConnections;
-    if (closeConnections) {
+    if (_closeConnectionsOnSwitch) {
       await clashCore.closeGroupConnections(groupName);
     }
     addCheckIp();
@@ -1436,7 +1768,7 @@ class AppController {
         enable,
       );
     } catch (e) {
-      commonPrint.warn('Set process priority error: $e');
+      commonPrint.warn('Set process priority failed: $e', module: 'System');
       rethrow;
     }
   }
@@ -1451,11 +1783,30 @@ class AppController {
     globalState.isExiting = true;
 
     try {
+      if (system.isAndroid) {
+        final isSmartStopped =
+            await vpn_service.service?.isSmartStopped().catchError(
+              (_) => false,
+            ) ??
+            false;
+        final isRunning =
+            isSmartStopped ||
+            globalState.isStart ||
+            _ref.read(runTimeProvider.notifier).isStart;
+        if (isRunning) {
+          try {
+            await updateStatus(false).timeout(const Duration(seconds: 3));
+          } catch (e) {
+            commonPrint.warn('Stop before exit failed: $e');
+            await vpn_service.service?.stopVpn();
+          }
+        }
+      }
       if (system.isDesktop) {
         try {
           await trayManager.destroy();
         } catch (e) {
-          commonPrint.warn('Failed to destroy tray icon on exit: $e');
+          commonPrint.warn('Destroy tray failed: $e', module: 'System');
         }
       }
       stopWakelockAutoRecovery();
@@ -1473,23 +1824,24 @@ class AppController {
         await clashService!.destroy();
       }
     } catch (e) {
-      commonPrint.warn('handleExit error: $e');
+      commonPrint.warn('Exit cleanup failed: $e');
     } finally {
       try {
         await system.updateDns(true);
       } catch (e) {
-        commonPrint.warn('Failed to restore system DNS on exit: $e');
+        commonPrint.warn('Restore system DNS failed: $e', module: 'System');
       }
       if (!exitLock.isCompleted) {
         exitLock.complete();
       }
-      system.exit();
+      await system.exit();
     }
   }
 
-  Future handleClear() async {
+  Future<void> handleClear() async {
     await preferences.clearPreferences();
-    commonPrint.log('clear preferences');
+    await cleanWallpapers();
+    commonPrint.log('Preferences cleared');
     globalState.config = Config(
       themeProps: defaultThemeProps,
       networkProps: defaultNetworkProps,
@@ -1505,67 +1857,243 @@ class AppController {
     final forceCheck =
         (now - lastCheckTime) > const Duration(days: 28).inMilliseconds;
 
+    if (appUpdater.isSupported && !globalState.isPre) {
+      unawaited(appUpdater.removeVersion(globalState.packageInfo.version));
+    }
+
     if (!isAutoCheck && !forceCheck) return;
 
     final res = await request.checkForUpdate();
-    if (res != null) {
-      checkUpdateResultHandle(data: res);
+    if (res != null && !kDebugMode) {
+      unawaited(_handleNewVersion(res));
     }
 
     await prefs?.setInt('last_check_update_time', now);
+  }
+
+  void _setAppUpdate(AppUpdate? update) {
+    _ref.read(appUpdateStateProvider.notifier).value = update;
+  }
+
+  Future<void> _markAppUpdate(String tagName) async {
+    final current = _ref.read(appUpdateStateProvider);
+    if (current?.tagName == tagName) {
+      final path = current?.filePath;
+      if (current?.status != AppUpdateStatus.ready ||
+          (path != null && File(path).existsSync())) {
+        return;
+      }
+    }
+    final downloaded = appUpdater.isSupported
+        ? await appUpdater.findDownloaded(tagName)
+        : null;
+    final latest = _ref.read(appUpdateStateProvider);
+    if (latest?.tagName == tagName &&
+        latest?.status == AppUpdateStatus.downloading) {
+      return;
+    }
+    _setAppUpdate(
+      downloaded == null
+          ? AppUpdate(tagName: tagName)
+          : AppUpdate(
+              tagName: tagName,
+              status: AppUpdateStatus.ready,
+              filePath: downloaded.path,
+            ),
+    );
+  }
+
+  Future<void> _handleNewVersion(Map<String, dynamic> data) async {
+    await _markAppUpdate(data['tag_name'] as String);
+    await _autoDownloadAppUpdate();
+  }
+
+  bool get _isAutoDownloadUpdate {
+    final appSetting = _ref.read(appSettingProvider);
+    return appSetting.autoCheckUpdate && appSetting.autoDownloadUpdate;
+  }
+
+  Future<void> _autoDownloadAppUpdate() async {
+    if (!appUpdater.isSupported || !_isAutoDownloadUpdate) return;
+    if (!globalState.isStart) return;
+    await downloadAppUpdate(silent: true);
+  }
+
+  bool _downloadWatched = false;
+
+  bool _isUpdateTag(String tagName) =>
+      _ref.read(appUpdateStateProvider)?.tagName == tagName;
+
+  void _notifyDownloading() {
+    _downloadWatched = true;
+    globalState.showNotifier(appLocalizations.updateDownloading);
+  }
+
+  Future<void> downloadAppUpdate({bool silent = false}) async {
+    final update = _ref.read(appUpdateStateProvider);
+    if (update == null || update.status != AppUpdateStatus.available) return;
+    final tagName = update.tagName;
+    _downloadWatched = !silent;
+    _setAppUpdate(update.copyWith(status: AppUpdateStatus.downloading));
+    if (!silent) {
+      globalState.showNotifier(appLocalizations.updateDownloadStarted);
+    }
+    try {
+      var percent = 0;
+      final file = await appUpdater.download(tagName, (progress) {
+        final next = (progress * 100).floor();
+        if (next == percent || !_isUpdateTag(tagName)) return;
+        percent = next;
+        _setAppUpdate(
+          AppUpdate(
+            tagName: tagName,
+            status: AppUpdateStatus.downloading,
+            progress: progress,
+          ),
+        );
+      });
+      if (!_isUpdateTag(tagName)) return;
+      _setAppUpdate(
+        AppUpdate(
+          tagName: tagName,
+          status: AppUpdateStatus.ready,
+          filePath: file.path,
+        ),
+      );
+      if (_downloadWatched) {
+        globalState.showNotifier(
+          appLocalizations.updateDownloaded,
+          onAction: () => unawaited(installAppUpdate()),
+          actionLabel: appLocalizations.install,
+          showCountdown: true,
+        );
+      }
+    } catch (e) {
+      if (!_isUpdateTag(tagName)) return;
+      commonPrint.warn(
+        'Download failed: ${e.formatErrorLog}',
+        module: 'Update',
+      );
+      _setAppUpdate(AppUpdate(tagName: tagName));
+      if (_downloadWatched) {
+        globalState.showNotifier(appLocalizations.updateDownloadFailed);
+      }
+    }
+  }
+
+  Future<void> installAppUpdate() async {
+    final update = _ref.read(appUpdateStateProvider);
+    final path = update?.filePath;
+    if (update == null || path == null) return;
+    final file = File(path);
+    if (!file.existsSync()) {
+      _setAppUpdate(AppUpdate(tagName: update.tagName));
+      return downloadAppUpdate();
+    }
+    if (globalState.isStart) {
+      final res = await globalState.showMessage(
+        title: appLocalizations.updateTip,
+        message: TextSpan(
+          text: appLocalizations.updateReadyAppTip(AppIdentity.displayName),
+        ),
+      );
+      if (res != true) return;
+      if (system.isAndroid || system.isLinux) {
+        await updateStatus(false);
+        _resumeAfterInstall = true;
+      }
+    }
+    var installed = false;
+    try {
+      installed = await appUpdater.install(file);
+    } catch (e) {
+      commonPrint.warn('Install failed: ${e.formatErrorLog}', module: 'Update');
+    }
+    if (!installed) {
+      globalState.showNotifier(appLocalizations.updateInstallFailed);
+    }
+    if (!installed || (system.isLinux && _exitLock == null)) {
+      await resumeAfterInstall();
+    }
+  }
+
+  static const _managedScriptBackupKey = 'managedScript';
+  static const _backupDesktopKey = 'backupDesktop';
+  static const _configBackupName = 'config.json';
+  static const _profilesBackupName = 'profiles.json';
+  static const _profileBackupKeys = {
+    'profiles',
+    'currentProfileId',
+    'scriptProps',
+    'managedProps',
+    'nodes',
+    _managedScriptBackupKey,
+  };
+
+  bool _resumeAfterInstall = false;
+
+  Future<void> resumeAfterInstall() async {
+    if (!_resumeAfterInstall) return;
+    _resumeAfterInstall = false;
+    await updateStatus(true);
+  }
+
+  Future<void> handleAppUpdate() async {
+    final update = _ref.read(appUpdateStateProvider);
+    if (update == null) return;
+    final data = {'tag_name': update.tagName};
+    if (!appUpdater.isSupported) return checkUpdateResultHandle(data: data);
+    switch (update.status) {
+      case AppUpdateStatus.available:
+        return checkUpdateResultHandle(data: data);
+      case AppUpdateStatus.downloading:
+        _notifyDownloading();
+      case AppUpdateStatus.ready:
+        return installAppUpdate();
+    }
   }
 
   Future<void> checkUpdateResultHandle({
     Map<String, dynamic>? data,
     bool handleError = false,
   }) async {
-    if (globalState.isPre && !handleError) {
+    if (data == null) {
+      if (handleError) {
+        unawaited(
+          globalState.showMessage(
+            title: appLocalizations.checkUpdate,
+            message: TextSpan(text: appLocalizations.checkUpdateError),
+            cancelable: false,
+          ),
+        );
+      }
       return;
     }
-    if (data != null) {
-      final tagName = data['tag_name'];
-      final body = data['body'];
-      final submits = utils.parseReleaseBody(body);
-      final textTheme = context.textTheme;
-      final res = await globalState.showMessage(
-        title: appLocalizations.discoverNewVersion,
-        message: TextSpan(
-          text: '$tagName \n',
-          style: textTheme.headlineSmall,
-          children: [
-            TextSpan(text: '\n', style: textTheme.bodyMedium),
-            for (final submit in submits)
-              TextSpan(text: '- $submit \n', style: textTheme.bodyMedium),
-          ],
-        ),
-        confirmText: appLocalizations.goDownload,
-      );
-      if (res != true) {
-        return;
-      }
-      const String assetSuffix = String.fromEnvironment('APP_ASSET_SUFFIX');
-      String downloadUrl = 'https://github.com/$repository/releases/latest';
-
-      if (assetSuffix.isNotEmpty) {
-        final versionWithoutV = tagName.startsWith('v')
-            ? tagName.substring(1)
-            : tagName;
-        var finalSuffix = assetSuffix;
-        if (appPath.isPortable && system.isWindows) {
-          finalSuffix = 'windows-amd64-compatible-portable.zip';
-        }
-        downloadUrl =
-            'https://github.com/$repository/releases/download/$tagName/Bettbox-$versionWithoutV-$finalSuffix';
-      }
-
-      globalState.openUrl(downloadUrl);
-    } else if (handleError) {
-      globalState.showMessage(
-        title: appLocalizations.checkUpdate,
-        message: TextSpan(text: appLocalizations.checkUpdateError),
-        cancelable: false,
-      );
+    final tagName = data['tag_name'] as String;
+    final tagStyle = context.textTheme.headlineSmall;
+    await _markAppUpdate(tagName);
+    final status = _ref.read(appUpdateStateProvider)?.status;
+    final supported = appUpdater.isSupported;
+    if (supported && status == AppUpdateStatus.downloading) {
+      return _notifyDownloading();
     }
+    final res = await globalState.showMessage(
+      title: appLocalizations.discoverNewVersion,
+      message: TextSpan(text: tagName, style: tagStyle),
+      confirmText: !supported
+          ? appLocalizations.goDownload
+          : status == AppUpdateStatus.ready
+          ? appLocalizations.install
+          : appLocalizations.download,
+      cancelText: supported ? appLocalizations.viewChangelog : null,
+    );
+    if (res == null || (!supported && !res)) return;
+    if (!supported || !res) {
+      return globalState.openUrl(appUpdater.releaseTagUrl(tagName));
+    }
+    return status == AppUpdateStatus.ready
+        ? installAppUpdate()
+        : downloadAppUpdate();
   }
 
   Future<void> _handlePreference() async {
@@ -1595,7 +2123,7 @@ class AppController {
     return _initCoreFuture ??= () async {
       try {
         if (!await _waitForCoreConnection()) {
-          commonPrint.debug('core not connected yet, skipping init');
+          commonPrint.debug('Core not connected, init skipped');
           return;
         }
         final isInit = await clashCore.isInit;
@@ -1651,7 +2179,7 @@ class AppController {
         await WakelockPlus.disable();
       }
     } catch (e) {
-      commonPrint.warn('Failed to update wake lock: $e');
+      commonPrint.warn('Update wake lock failed: $e');
     }
   }
 
@@ -1677,28 +2205,49 @@ class AppController {
     FlutterError.onError = (details) {
       if (kDebugMode) {
         FlutterError.dumpErrorToConsole(details);
+        return;
       }
+      commonPrint.error(details.exceptionAsString(), module: 'UI');
     };
 
+    await _handlePreference();
+    if (globalState.isExiting) return;
+    if (!await _handleDisclaimer()) return;
+
     vpn_service.service?.addNativeEventCallback((method, arguments) async {
-      if (method == 'vpnStartFailed') {
+      if (method == 'log') {
+        final data = arguments as Map? ?? const {};
+        final message = '${data['message'] ?? ''}';
+        if (data['level'] == 'error') {
+          commonPrint.error(message, module: 'VPN');
+        } else {
+          commonPrint.warn(message, module: 'VPN');
+        }
+      } else if (method == 'vpnStartFailed') {
         globalState.showNotifier('Failed, Please try again later');
         await updateStatus(false);
       } else if (method == 'runStateChanged') {
         final state = arguments as String?;
         if (state == 'STOP' && globalState.isStart) {
           await updateStatus(false);
+        } else if (state == 'START' && !globalState.isStart) {
+          await globalState.syncVpnState();
         }
       } else if (method == 'screenStateChanged') {
         await globalState.handleScreenStateChanged(arguments as bool? ?? true);
       }
     });
 
+    if (system.isAndroid) {
+      unawaited(app.isIgnoringBatteryOptimizations().catchError((_) => false));
+      unawaited(vpn_service.service?.requestNotificationsPermission());
+    }
+
     // wakelock_plus 无鸿蒙实现，Pigeon 通道无对端，跳过检查避免无意义报错
     if (!system.isOhos) {
       try {
         final wakelockEnabled = await WakelockPlus.enabled;
-        _ref.read(wakelockStateProvider.notifier).state = wakelockEnabled;
+        _ref.read(wakelockStateProvider.notifier).value = wakelockEnabled;
 
         if (wakelockEnabled) {
           startWakelockAutoRecovery();
@@ -1716,50 +2265,45 @@ class AppController {
     try {
       await _initStatus();
     } catch (e) {
-      commonPrint.warn('_initStatus failed, falling back to basic startup: $e');
+      commonPrint.warn('Init status failed, applying profile: $e');
       try {
         await applyProfile(silence: true);
-      } catch (e2) {
-        commonPrint.error('Fallback applyProfile also failed: $e2');
-      }
+      } catch (_) {}
     }
 
     await updateGroups();
     unawaited(checkManagedScriptVersionUpgrade());
+    syncScriptBundles();
 
-    // 保留我方的 isDesktop 门控（这些依赖桌面运行时），采纳上游的 5s 延迟自动更新策略
-    if (system.isDesktop) {
-      autoLaunch?.updateStatus(_ref.read(appSettingProvider).autoLaunch);
-      Future.delayed(const Duration(seconds: 5), () {
-        autoUpdateProfiles();
-      });
-      autoCheckUpdate();
-
-      final isWindowVisible = await window?.isVisible ?? false;
-      if (isWindowVisible) {
-        window?.show();
-      } else {
-        if (!_ref.read(appSettingProvider).silentLaunch) {
-          window?.show();
-        } else {
-          window?.hide();
-        }
-      }
-      await syncDesktopRuntimeState(preferCurrentState: true);
-      await updateTray(true, false, true);
-    } else {
+    // 上游 v1.19.9 起不再按桌面门控（相关调用在移动端均为 no-op / null-safe），
+    // 自动更新采纳上游的 5s 延迟策略
+    unawaited(
+      autoLaunch?.updateStatus(_ref.read(appSettingProvider).autoLaunch),
+    );
+    Future.delayed(const Duration(seconds: 5), () {
       autoUpdateProfiles();
-      autoCheckUpdate();
-    }
+    });
+    unawaited(autoCheckUpdate());
 
-    await _handlePreference();
-    await _handlerDisclaimer();
+    final isWindowVisible = await window?.isVisible ?? false;
+    if (isWindowVisible) {
+      unawaited(window?.show());
+    } else {
+      if (!_ref.read(appSettingProvider).silentLaunch) {
+        unawaited(window?.show());
+      } else {
+        unawaited(window?.hide());
+      }
+    }
+    await syncDesktopRuntimeState(preferCurrentState: true);
+    await updateTray(true, false, true);
+
     if (system.isWindows) {
       unawaited(
         setProcessPriority(
           _ref.read(appSettingProvider).enableHighPriority,
         ).catchError((e) {
-          commonPrint.warn('Failed to set initial process priority: $e');
+          commonPrint.warn('Set process priority failed: $e', module: 'System');
         }),
       );
     }
@@ -1771,7 +2315,50 @@ class AppController {
     addCheckIpNumDebounce();
   }
 
+  Future<bool?> _takeRestartAutoStart() async {
+    if (!system.isAndroid) return null;
+    final prefs = await preferences.sharedPreferencesCompleter.future;
+    final record = prefs?.getStringList(restartAutoStartKey);
+    if (record == null) return null;
+    await prefs?.remove(restartAutoStartKey);
+    final time = int.tryParse(record.elementAtOrNull(1) ?? '');
+    if (record.length != 2 || time == null) return null;
+    final age = DateTime.now().millisecondsSinceEpoch - time;
+    if (age < 0 || age > const Duration(minutes: 1).inMilliseconds) return null;
+    return record.first == '1';
+  }
+
+  Future<void> restartAndroidApp() async {
+    final isSmartStopped = await vpn_service.service?.isSmartStopped() ?? false;
+    final wasRunning =
+        isSmartStopped ||
+        globalState.isStart ||
+        _ref.read(runTimeProvider.notifier).isStart;
+    final prefs = await preferences.sharedPreferencesCompleter.future;
+    await prefs?.setStringList(restartAutoStartKey, [
+      wasRunning ? '1' : '0',
+      '${DateTime.now().millisecondsSinceEpoch}',
+    ]);
+    if (wasRunning) {
+      try {
+        await updateStatus(false).timeout(const Duration(seconds: 3));
+      } catch (e) {
+        commonPrint.warn('Stop before restart failed: $e');
+        await vpn_service.service?.stopVpn();
+      }
+    }
+    await savePreferences();
+    final result = await Restart.restartApp(forceKill: true);
+    if (result.success) return;
+    await prefs?.remove(restartAutoStartKey);
+    if (wasRunning) await updateStatus(true);
+  }
+
   Future<void> _initStatus() async {
+    final prefs = await preferences.sharedPreferencesCompleter.future;
+    final restartAutoStart = await _takeRestartAutoStart();
+
+    // 鸿蒙与 Android 同为 VPN 实现，运行时长/重启自启逻辑一致（isMobile 含 ohos）
     if (system.isMobile) {
       await globalState.updateStartTime();
       if (globalState.isStart && _ref.read(runTimeProvider) == null) {
@@ -1792,8 +2379,8 @@ class AppController {
           commonPrint.error('Recovery failed: $e');
         }
       }
-      if (system.isAndroid) {
-        final prefs = await preferences.sharedPreferencesCompleter.future;
+      if (system.isMobile) {
+        // 鸿蒙与 Android 一样写 is_vpn_running 标记，恢复后清除以免每次启动都触发恢复
         await prefs?.setBool('is_vpn_running', false);
       }
     }
@@ -1812,22 +2399,66 @@ class AppController {
     final isSmartStopped =
         system.isAndroid &&
         (await vpn_service.service?.isSmartStopped() ?? false);
+    final autoStart =
+        restartAutoStart == true || _ref.read(appSettingProvider).autoRun;
     final shouldStart =
-        hasProfile &&
-        !isSmartStopped &&
-        (globalState.isStart || _ref.read(appSettingProvider).autoRun);
+        hasProfile && !isSmartStopped && (globalState.isStart || autoStart);
 
     if (shouldStart) {
-      try {
-        await updateStatus(true);
-      } catch (e) {
-        commonPrint.error('Auto start failed: $e');
+      if (await _shouldDelayAutoStart()) {
+        _autoStartPending = true;
         await applyProfile();
-        addCheckIpNumDebounce();
+        unawaited(_autoStartWhenConnected());
+        return;
       }
+      await _autoStart();
     } else {
       await applyProfile();
       addCheckIpNumDebounce();
+    }
+  }
+
+  Future<void> _autoStart() async {
+    try {
+      await updateStatus(true);
+    } catch (e) {
+      commonPrint.error('Auto start failed: $e');
+      await applyProfile();
+      addCheckIpNumDebounce();
+    }
+  }
+
+  Future<bool> _shouldDelayAutoStart() async {
+    if (!system.isDesktop || globalState.isStart) return false;
+    final (autoLaunch, autoRun) = _ref.read(
+      appSettingProvider.select((state) => (state.autoLaunch, state.autoRun)),
+    );
+    if (!autoLaunch || !autoRun) return false;
+    return !await _hasNetwork();
+  }
+
+  Future<void> _autoStartWhenConnected() async {
+    commonPrint.log('Auto start delayed, waiting for network');
+    final stopwatch = Stopwatch()..start();
+    while (_autoStartPending &&
+        !globalState.isExiting &&
+        stopwatch.elapsed < const Duration(seconds: 10)) {
+      await Future.delayed(const Duration(seconds: 1));
+      if (await _hasNetwork()) break;
+    }
+    if (!_autoStartPending || globalState.isExiting) return;
+    await _autoStart();
+  }
+
+  Future<bool> _hasNetwork() async {
+    try {
+      final results = await Connectivity().checkConnectivity().timeout(
+        const Duration(seconds: 2),
+      );
+      return results.any((result) => result != ConnectivityResult.none);
+    } catch (e) {
+      commonPrint.warn('Check network failed: $e');
+      return true;
     }
   }
 
@@ -1887,7 +2518,22 @@ class AppController {
         navigator.popUntil((route) => route.isFirst);
       }
     }
+    final current = _ref.read(currentPageLabelProvider);
+    if (current != pageLabel) {
+      final profilesSlide = _ref.read(profilesSlideProvider.notifier);
+      if (current == PageLabel.profiles) profilesSlide.leave();
+      if (pageLabel == PageLabel.profiles) profilesSlide.enter();
+    }
     _ref.read(currentPageLabelProvider.notifier).value = pageLabel;
+  }
+
+  void reselectPage(PageLabel pageLabel) {
+    if (pageLabel != PageLabel.profiles) return;
+    if (system.isAndroid &&
+        _ref.read(appSettingProvider).enableNavBarHapticFeedback) {
+      HapticFeedback.selectionClick();
+    }
+    _ref.read(profilesSlideProvider.notifier).toggle();
   }
 
   void toProfiles() {
@@ -1935,49 +2581,80 @@ class AppController {
       if (res != true) {
         return;
       }
-      addProfileFormURL(url);
+      unawaited(addProfileFormURL(url));
     });
   }
 
-  Future<bool> showDisclaimer() async {
+  Future<bool?> showDisclaimer({bool requireAccept = false}) async {
+    final mustAccept =
+        requireAccept || !_ref.read(appSettingProvider).disclaimerAccepted;
     return await globalState.showCommonDialog<bool>(
-          dismissible: false,
-          child: CommonDialog(
-            title: appLocalizations.disclaimer,
-            actions: [
-              TextButton(
-                onPressed: () {
-                  Navigator.of(context).pop<bool>(false);
-                },
-                child: Text(appLocalizations.exit),
-              ),
-              TextButton(
-                onPressed: () {
+      dismissible: !mustAccept,
+      child: Builder(
+        builder: (dialogContext) => CommonDialog(
+          title: appLocalizations.disclaimer,
+          canPop: !mustAccept,
+          actions: [
+            TextButton(
+              style: mustAccept
+                  ? null
+                  : TextButton.styleFrom(
+                      foregroundColor: dialogContext.colorScheme.error,
+                    ),
+              onPressed: () {
+                if (!mustAccept) {
+                  _ref
+                      .read(appSettingProvider.notifier)
+                      .updateState(
+                        (state) => state.copyWith(disclaimerAccepted: false),
+                      );
+                }
+                Navigator.of(dialogContext).pop<bool>(false);
+              },
+              child: Text(appLocalizations.exit),
+            ),
+            TextButton(
+              onPressed: () {
+                if (mustAccept) {
                   _ref
                       .read(appSettingProvider.notifier)
                       .updateState(
                         (state) => state.copyWith(disclaimerAccepted: true),
                       );
-                  Navigator.of(context).pop<bool>(true);
-                },
-                child: Text(appLocalizations.agree),
+                }
+                Navigator.of(dialogContext).pop<bool>(true);
+              },
+              child: Text(
+                mustAccept ? appLocalizations.agree : appLocalizations.close,
               ),
-            ],
-            child: SelectableText(appLocalizations.disclaimerDesc),
-          ),
-        ) ??
-        false;
+            ),
+          ],
+          child: SelectableText(appLocalizations.disclaimerDesc),
+        ),
+      ),
+    );
   }
 
-  Future<void> _handlerDisclaimer() async {
-    if (_ref.read(appSettingProvider).disclaimerAccepted) {
-      return;
-    }
-    final isDisclaimerAccepted = await showDisclaimer();
-    if (!isDisclaimerAccepted) {
+  Future<void> openDisclaimer() async {
+    final accepted = await showDisclaimer();
+    if (accepted == false) {
       await handleExit();
     }
-    return;
+  }
+
+  Future<bool> _handleDisclaimer() async {
+    if (_ref.read(appSettingProvider).disclaimerAccepted) {
+      return true;
+    }
+    if (system.isDesktop) {
+      await window?.show();
+    }
+    final accepted = await showDisclaimer(requireAccept: true) ?? false;
+    if (!accepted) {
+      await handleExit();
+      return false;
+    }
+    return true;
   }
 
   Future<void> addProfileFormURL(String url, {String? ageSecretKey}) async {
@@ -2007,35 +2684,22 @@ class AppController {
 
   Future<void> addProfileFormFile() async {
     final platformFiles = await safeRun(
-      () => picker.pickerFiles(
-        allowMultiple: true,
-        allowedExtensions: ['yaml', 'yml'],
-      ),
+      () => picker.pickerFiles(allowMultiple: true),
     );
     if (platformFiles == null || platformFiles.isEmpty) {
       return;
     }
     if (!context.mounted) return;
 
-    final validFiles = platformFiles.where((file) {
-      final name = file.name.toLowerCase();
-      return name.endsWith('.yaml') || name.endsWith('.yml');
-    }).toList();
-
-    if (validFiles.isEmpty) {
-      return;
-    }
-
     _ref.read(loadingProvider.notifier).value = true;
     int successCount = 0;
     try {
-      for (final platformFile in validFiles) {
+      for (final platformFile in platformFiles) {
         try {
           final bytes = await platformFile.readAsBytes();
           if (bytes.isEmpty) continue;
-          final profile = await Profile.normal(
-            label: platformFile.name,
-          ).saveFile(bytes);
+          final profile = await Profile.normal(label: platformFile.name)
+              .saveFile(bytes);
           await addProfile(profile);
           successCount++;
         } on Object catch (e) {
@@ -2062,7 +2726,7 @@ class AppController {
   Future<void> addProfileFormQrCode() async {
     final url = await safeRun(picker.pickerConfigQRCode);
     if (url == null) return;
-    addProfileFormURL(url);
+    unawaited(addProfileFormURL(url));
   }
 
   void updateViewSize(Size size) {
@@ -2109,7 +2773,11 @@ class AppController {
       if (isExists) {
         await profileFile.delete(recursive: true);
       }
-      for (final stem in ['cache-$profileId', 'cache-$profileId-managed']) {
+      for (final stem in [
+        'cache-$profileId',
+        'cache-$profileId-managed',
+        'cache-$profileId-expanded',
+      ]) {
         for (final extension in const ['json', 'key']) {
           final cacheFile = File(join(relayPath, '$stem.$extension'));
           if (await cacheFile.exists()) {
@@ -2134,6 +2802,33 @@ class AppController {
     } else {
       updateClashConfigDebounce();
     }
+  }
+
+  void updateAllowLan(bool value) {
+    _ref
+        .read(patchClashConfigProvider.notifier)
+        .updateState((state) => state.copyWith(allowLan: value));
+    if (value) unawaited(_ensureLanAccess());
+  }
+
+  Future<void> _ensureLanAccess() async {
+    if (system.isAndroid) {
+      if (await app.requestLocalNetworkPermission()) return;
+      final confirmed = await globalState.showMessage(
+        message: TextSpan(text: appLocalizations.localNetworkPermissionTip),
+        confirmText: appLocalizations.openSettings,
+      );
+      if (confirmed == true) await app.openAppSettings();
+      return;
+    }
+    final helperWindows = windows;
+    if (helperWindows == null || !helperWindows.usesHelper) return;
+    if (await helperWindows.hasCoreFirewallRule()) return;
+    final confirmed = await globalState.showMessage(
+      message: TextSpan(text: appLocalizations.lanFirewallTip),
+      confirmText: appLocalizations.add,
+    );
+    if (confirmed == true) helperWindows.addCoreFirewallRule();
   }
 
   void updateSystemProxy() {
@@ -2205,9 +2900,9 @@ class AppController {
   Future<void> updateVisible() async {
     final visible = await window?.isVisible;
     if (visible != null && !visible) {
-      window?.show();
+      unawaited(window?.show());
     } else {
-      window?.hide();
+      unawaited(window?.hide());
     }
   }
 
@@ -2224,29 +2919,221 @@ class AppController {
   }
 
   Future<void> handleAddOrUpdate(WidgetRef ref, [Rule? rule]) async {
-    final res = await globalState.showCommonDialog<Rule>(
-      child: AddRuleDialog(
-        rule: rule,
-        snippet: ref.read(
-          profileOverrideStateProvider.select((state) => state.snippet!),
+    final (managed, shared, nodes) = ref.read(
+      profileOverrideStateProvider.select(
+        (state) => (
+          state.managed,
+          rule != null && state.sharedRules.contains(rule.id),
+          state.nodes,
         ),
       ),
     );
-    if (res == null) {
+    final result = await globalState
+        .showAdaptiveSheet<({List<Rule> rules, bool shared})>(
+          child: AddRuleDialog(
+            rule: rule,
+            shared: managed ? shared : null,
+            nodes: nodes,
+            snippet: ref.read(
+              profileOverrideStateProvider.select((state) => state.snippet!),
+            ),
+          ),
+        );
+    if (result == null) {
       return;
     }
+    final ids = {for (final item in result.rules) item.id};
     ref.read(profileOverrideStateProvider.notifier).updateState((state) {
       final model = state.copyWith.overrideData!(
         rule: state.overrideData!.rule.updateRules((rules) {
-          final index = rules.indexWhere((item) => item.id == res.id);
-          if (index == -1) {
-            return List.from([res, ...rules]);
-          }
-          return List.from(rules)..[index] = res;
+          final updated = {
+            for (final item in result.rules)
+              if (rules.any((rule) => rule.id == item.id)) item.id: item,
+          };
+          return [
+            for (final item in result.rules)
+              if (!updated.containsKey(item.id)) item,
+            for (final item in rules) updated[item.id] ?? item,
+          ];
         }),
       );
-      return model;
+      return model.copyWith(
+        sharedRules: result.shared
+            ? {...state.sharedRules, ...ids}
+            : {
+                for (final id in state.sharedRules)
+                  if (!ids.contains(id)) id,
+              },
+      );
     });
+  }
+
+  Map<String, String> _ruleNodeTargetMap(
+    String profileId,
+    ClashConfigSnippet snippet, {
+    required bool managed,
+  }) {
+    final used = {
+      ...snippet.proxies,
+      for (final group in snippet.proxyGroups) group.name,
+      ...RuleTarget.values.map((item) => item.name),
+      'REJECT-DROP',
+      'COMPATIBLE',
+      'PASS',
+      'GLOBAL',
+    };
+    final targets = <String, String>{};
+    for (final node in _ref.read(nodesProvider)) {
+      if (!node.activeOf(profileId, managed: managed)) continue;
+      var name = node.name;
+      for (var index = 2; used.contains(name); index++) {
+        name = '${node.name} $index';
+      }
+      used.add(name);
+      targets[node.id] = name;
+    }
+    return targets;
+  }
+
+  List<String> ruleNodeTargets(
+    String profileId,
+    ClashConfigSnippet snippet, {
+    required bool managed,
+  }) =>
+      _ruleNodeTargetMap(profileId, snippet, managed: managed).values.toList();
+
+  Future<void> addOverlayRules(String nodeId, List<String> routes) async {
+    if (routes.isEmpty) return;
+    final profile = _ref.read(currentProfileProvider);
+    if (profile == null) {
+      globalState.showNotifier(appLocalizations.nullProfileDesc);
+      return;
+    }
+    final snippet = await safeRun(
+      () async => ClashConfigSnippet.fromJson(
+        await globalState.getProfileSnippet(profile.id, effective: true),
+      ),
+      needLoading: true,
+    );
+    if (snippet == null) return;
+    final current = _ref.read(profilesProvider).getProfile(profile.id);
+    if (current == null) return;
+    final managed = current.isManaged;
+    final target = _ruleNodeTargetMap(
+      current.id,
+      snippet,
+      managed: managed,
+    )[nodeId];
+    if (target == null) {
+      globalState.showNotifier(appLocalizations.overlayUnloaded);
+      return;
+    }
+    final existing = managed
+        ? _ref.read(managedSettingProvider).rules
+        : current.overrideData.rule.rules;
+    final covered = <String>{
+      for (final rule in existing)
+        if (ParsedRule.parseString(rule.value)
+            case ParsedRule(
+              ruleAction: RuleAction.IP_CIDR || RuleAction.IP_CIDR6,
+              src: false,
+              ruleTarget: final ruleTarget,
+              content: final content?,
+            )
+            when ruleTarget == target)
+          content,
+    };
+    final added = [
+      for (final route in routes)
+        if (covered.add(route)) Rule.value('IP-CIDR,$route,$target,no-resolve'),
+    ];
+    if (added.isEmpty && (managed || current.overrideData.enable)) {
+      globalState.showNotifier(appLocalizations.overlayRulesExist);
+      return;
+    }
+    if (managed) {
+      _ref
+          .read(managedSettingProvider.notifier)
+          .updateState(
+            (state) => state.copyWith(rules: [...added, ...state.rules]),
+          );
+    } else {
+      _ref.read(profilesProvider.notifier).updateProfile(current.id, (state) {
+        final overrideData = state.overrideData;
+        return state.copyWith(
+          overrideData: overrideData.copyWith(
+            enable: true,
+            rule: overrideData.rule.updateRules(
+              (rules) => [...added, ...rules],
+            ),
+          ),
+        );
+      });
+    }
+    setupClashConfigDebounce();
+    if (showVpnRestartTip(_ref)) return;
+    globalState.showNotifier(
+      managed ? appLocalizations.ruleAdded : appLocalizations.nonManagedRuleTip,
+      actionLabel: appLocalizations.view,
+      onAction: () {
+        if (!context.mounted) return;
+        BaseNavigator.push(context, OverrideProfileView(profileId: current.id));
+      },
+    );
+  }
+
+  Future<void> handleQuickAddRule(Metadata metadata) async {
+    final profile = _ref.read(currentProfileProvider);
+    if (profile == null) {
+      globalState.showNotifier(appLocalizations.nullProfileDesc);
+      return;
+    }
+    final snippet = await safeRun(
+      () async => ClashConfigSnippet.fromJson(
+        await globalState.getProfileSnippet(profile.id, effective: true),
+      ),
+      needLoading: true,
+    );
+    if (snippet == null) return;
+    final managed = profile.isManaged;
+    final result = await globalState
+        .showAdaptiveSheet<({List<Rule> rules, bool shared})>(
+          child: AddRuleDialog(
+            snippet: snippet,
+            metadata: metadata,
+            shared: managed ? true : null,
+            nodes: ruleNodeTargets(profile.id, snippet, managed: managed),
+          ),
+        );
+    if (result == null) return;
+    if (result.shared) {
+      _ref
+          .read(managedSettingProvider.notifier)
+          .updateState(
+            (state) => state.copyWith(rules: [...result.rules, ...state.rules]),
+          );
+    } else {
+      _ref.read(profilesProvider.notifier).updateProfile(profile.id, (state) {
+        final overrideData = state.overrideData;
+        return state.copyWith(
+          overrideData: overrideData.copyWith(
+            enable: true,
+            rule: overrideData.rule.updateRules(
+              (rules) => [...result.rules, ...rules],
+            ),
+          ),
+        );
+      });
+    }
+    setupClashConfigDebounce();
+    globalState.showNotifier(
+      managed ? appLocalizations.ruleAdded : appLocalizations.nonManagedRuleTip,
+      actionLabel: appLocalizations.view,
+      onAction: () {
+        if (!context.mounted) return;
+        BaseNavigator.push(context, OverrideProfileView(profileId: profile.id));
+      },
+    );
   }
 
   Future<bool> exportLogs() async {
@@ -2263,7 +3150,10 @@ class AppController {
         null;
   }
 
-  Future<List<int>> backupData({String password = ''}) async {
+  Future<List<int>> backupData({
+    String password = '',
+    BackupScope scope = BackupScope.all,
+  }) async {
     final homeDirPath = await appPath.homeDirPath;
     final profilesPath = await appPath.profilesPath;
     final scripts = await Future.wait(
@@ -2271,13 +3161,9 @@ class AppController {
         (script) async => script.copyWith(content: await script.readContent()),
       ),
     );
-    final configJson =
-        json.decode(
-              json.encode(
-                globalState.config.copyWith.scriptProps(scripts: scripts),
-              ),
-            )
-            as Map<String, dynamic>;
+    final configJson = json.decode(
+      json.encode(globalState.config.copyWith.scriptProps(scripts: scripts)),
+    ) as Map<String, dynamic>;
     if (configJson['dav'] is Map) {
       final davMap = Map<String, dynamic>.from(configJson['dav'] as Map);
       if (davMap['user'] is String) {
@@ -2291,6 +3177,21 @@ class AppController {
     if (configJson['appSetting'] case final Map<String, dynamic> appSetting) {
       appSetting.remove('backupPassword');
     }
+    if (configJson['themeProps'] case final Map<String, dynamic> themeProps) {
+      themeProps.remove('wallpaper');
+    }
+    configJson[_backupDesktopKey] = system.isDesktop;
+    final managedProps = globalState.config.managedProps;
+    if (ManagedScript.isCustom(managedProps)) {
+      configJson[_managedScriptBackupKey] = await ManagedScript.read(
+        managedProps,
+      );
+    }
+    final onlyProfiles = scope == BackupScope.onlyProfiles;
+    if (onlyProfiles) {
+      configJson.removeWhere((key, _) => !_profileBackupKeys.contains(key));
+    }
+    final configName = onlyProfiles ? _profilesBackupName : _configBackupName;
 
     // Get valid profile IDs
     final validProfileIds = globalState.config.profiles
@@ -2299,7 +3200,8 @@ class AppController {
     final currentProfileId = globalState.config.currentProfileId;
 
     commonPrint.log(
-      'Starting backup: ${validProfileIds.length} profiles, current: $currentProfileId',
+      'Backing up ${validProfileIds.length} profiles',
+      module: 'Backup',
     );
 
     return Isolate.run<List<int>>(() async {
@@ -2340,7 +3242,7 @@ class AppController {
         ),
       );
       await tempConfigFile.writeAsString(configStr);
-      await encoder.addFile(tempConfigFile, 'config.json');
+      await encoder.addFile(tempConfigFile, configName);
       await tempConfigFile.delete();
 
       // Add profiles dir (valid subscriptions only)
@@ -2392,7 +3294,7 @@ class AppController {
         }
       }
 
-      encoder.close();
+      unawaited(encoder.close());
 
       // Read the zip file and return bytes
       final zipFile = File(tempZipPath);
@@ -2411,6 +3313,9 @@ class AppController {
       ...profiles.map(
         (profile) => profile.backupView.copyWith(lastUpdateDate: null),
       ),
+      _ref.read(nodesProvider),
+      _ref.read(scriptStateProvider),
+      _ref.read(managedSettingProvider),
     ]);
     final ids = profiles.map((profile) => profile.id).toList();
     return Isolate.run(() {
@@ -2427,15 +3332,20 @@ class AppController {
     });
   }
 
-  Future<bool> backupToWebDAV(DAVClient client, DAV dav) async {
+  Future<bool> backupToWebDAV(
+    DAVClient client,
+    DAV dav, {
+    BackupScope scope = BackupScope.all,
+  }) async {
     final fingerprint = await _webDAVBackupFingerprint(dav);
     final data = await backupData(
       password: _ref.read(
         appSettingProvider.select((state) => state.backupPassword),
       ),
+      scope: scope,
     );
     final res = await client.backup(Uint8List.fromList(data));
-    if (res) {
+    if (res && scope == BackupScope.all) {
       final prefs = await preferences.sharedPreferencesCompleter.future;
       await prefs?.setString(_autoBackupFingerprintKey, fingerprint);
     }
@@ -2469,16 +3379,18 @@ class AppController {
       final fingerprint = await _webDAVBackupFingerprint(dav);
       final prefs = await preferences.sharedPreferencesCompleter.future;
       if (prefs?.getString(_autoBackupFingerprintKey) == fingerprint) {
-        commonPrint.log('Auto backup skipped: no changes');
+        commonPrint.debug('Auto backup skipped, no changes', module: 'Backup');
         return;
       }
       final res = await backupToWebDAV(DAVClient(dav), dav);
       if (res) {
-        commonPrint.log('Auto backup finished');
         globalState.showNotifier(appLocalizations.autoBackupSuccess);
       }
     } catch (e) {
-      commonPrint.error('Auto backup failed: ${e.formatErrorLog}');
+      commonPrint.error(
+        'Auto backup failed: ${e.formatErrorLog}',
+        module: 'Backup',
+      );
       globalState.showNotifier(
         appLocalizations.autoBackupFailed(e.formatError),
       );
@@ -2545,7 +3457,7 @@ class AppController {
   Future<({bool decrypted})?> _processRecoveryArchive(
     Future<({Archive archive, bool encrypted})> Function(String? password)
     getArchive,
-    RecoveryOption recoveryOption,
+    BackupScope recoveryOption,
   ) async {
     final savedPassword = _ref.read(
       appSettingProvider.select((state) => state.backupPassword),
@@ -2557,7 +3469,10 @@ class AppController {
       while (true) {
         try {
           final (:archive, :encrypted) = await getArchive(password);
-          commonPrint.log('Archive decoded: ${archive.files.length} files');
+          commonPrint.debug(
+            'Archive has ${archive.files.length} files',
+            module: 'Backup',
+          );
           await _recoveryFromArchive(archive, recoveryOption);
           if (userInput && password != null && savedPassword.isEmpty) {
             final value = password;
@@ -2573,8 +3488,14 @@ class AppController {
           userInput = true;
         }
       }
+    } on _RecoveryApplyException catch (e) {
+      commonPrint.error(
+        'Apply after restore failed: ${e.error}',
+        module: 'Backup',
+      );
+      throw e.error;
     } catch (e) {
-      commonPrint.error('Recovery failed: $e');
+      commonPrint.error('Restore failed: $e', module: 'Backup');
       throw 'Backup file is corrupted or invalid: $e';
     } finally {
       debouncer.cancel(FunctionTag.autoBackup);
@@ -2586,9 +3507,12 @@ class AppController {
   /// Restore data from bytes
   Future<({bool decrypted})?> recoveryData(
     List<int> data,
-    RecoveryOption recoveryOption,
+    BackupScope recoveryOption,
   ) async {
-    commonPrint.log('Starting recovery from bytes: ${data.length} bytes');
+    commonPrint.log(
+      'Restoring backup of ${data.length} bytes',
+      module: 'Backup',
+    );
     return _processRecoveryArchive(
       (password) => Isolate.run(
         () => decodeBackupArchive(InputMemoryStream(data), password),
@@ -2600,9 +3524,9 @@ class AppController {
   /// Restore data from file path
   Future<({bool decrypted})?> recoveryDataFromFile(
     String path,
-    RecoveryOption recoveryOption,
+    BackupScope recoveryOption,
   ) async {
-    commonPrint.log('Starting recovery from file: $path');
+    commonPrint.log('Restoring from $path', module: 'Backup');
     return _processRecoveryArchive(
       (password) => Isolate.run(() {
         try {
@@ -2618,7 +3542,7 @@ class AppController {
         } on BackupPasswordException {
           rethrow;
         } catch (e) {
-          commonPrint.warn('Stream decoding failed: $e');
+          commonPrint.warn('Decode stream failed: $e', module: 'Backup');
         }
 
         final bytes = File(path).readAsBytesSync();
@@ -2631,7 +3555,7 @@ class AppController {
   /// Unified recovery entry: check marker and dispatch to recovery logic
   Future<void> _recoveryFromArchive(
     Archive archive,
-    RecoveryOption recoveryOption,
+    BackupScope recoveryOption,
   ) async {
     if (archive.files.isEmpty) {
       throw 'Backup file is empty or corrupted';
@@ -2656,7 +3580,7 @@ class AppController {
   /// Restore Bettbox
   Future<void> _recoveryBettboxBackup(
     Archive archive,
-    RecoveryOption recoveryOption,
+    BackupScope recoveryOption,
     String homeDirPath,
   ) async {
     // Separate config and profile files
@@ -2666,25 +3590,30 @@ class AppController {
               item.name.endsWith('.json') && item.name != '.bettbox_marker',
         )
         .toList();
-    final profiles = archive.files.where(
+    final profileFiles = archive.files.where(
       (item) => !item.name.endsWith('.json') && item.name != '.bettbox_marker',
     );
 
     // Find config.json
     final configIndex = configs.indexWhere(
-      (config) => config.name == 'config.json',
+      (config) =>
+          config.name == _configBackupName ||
+          config.name == _profilesBackupName,
     );
     if (configIndex == -1) throw 'invalid backup file';
 
     // Parse config
     final configFile = configs[configIndex];
+    final scope = configFile.name == _profilesBackupName
+        ? BackupScope.onlyProfiles
+        : recoveryOption;
     final configContent = configFile.content;
     if (configContent.isEmpty) {
       throw 'Config file is empty or corrupted';
     }
-    var tempConfig = Config.compatibleFromJson(
-      json.decode(utf8.decode(configContent)),
-    );
+    final configJson =
+        json.decode(utf8.decode(configContent)) as Map<String, Object?>;
+    var tempConfig = Config.compatibleFromJson(configJson);
     if (tempConfig.dav != null) {
       tempConfig = tempConfig.copyWith(
         dav: tempConfig.dav!.copyWith(
@@ -2697,30 +3626,81 @@ class AppController {
     final recoveryStrategy = _ref.read(
       appSettingProvider.select((state) => state.recoveryStrategy),
     );
+    ProfileRecovery? recovery;
     if (recoveryStrategy == RecoveryStrategy.override) {
       await _cleanProfilesDirForOverride();
-    }
-
-    await _restoreArchiveProfiles(tempConfig.profiles, profiles, homeDirPath);
-
-    if (recoveryOption != RecoveryOption.onlyProfiles) {
+    } else {
+      recovery = ProfileRecovery.compatible(
+        tempConfig.profiles,
+        _ref.read(profilesProvider),
+      );
       tempConfig = tempConfig.copyWith(
-        scriptProps: await tempConfig.scriptProps.externalize(),
+        profiles: recovery.profiles,
+        currentProfileId: recovery.targetId(tempConfig.currentProfileId),
       );
     }
 
-    _recovery(tempConfig, recoveryOption);
-    await savePreferences();
-    if (globalState.isStart) {
-      await applyProfile(silence: true);
+    await _restoreArchiveProfiles(
+      tempConfig.profiles,
+      profileFiles,
+      homeDirPath,
+      recovery: recovery,
+    );
+
+    tempConfig = tempConfig.copyWith(
+      scriptProps: await tempConfig.scriptProps.externalize(),
+    );
+    final managedProps = configJson['managedProps'] is Map
+        ? await _restoreManagedProps(
+            tempConfig.managedProps,
+            configJson[_managedScriptBackupKey],
+          )
+        : null;
+
+    _recovery(
+      tempConfig,
+      scope,
+      recovery: recovery,
+      fromDesktop: switch (configJson[_backupDesktopKey]) {
+        final bool value => value,
+        _ => null,
+      },
+    );
+    if (managedProps != null) {
+      _ref.read(managedSettingProvider.notifier).value = managedProps;
     }
+    await savePreferences();
+    await _applyRecoveredProfile();
+  }
+
+  Future<void> _applyRecoveredProfile() async {
+    if (!globalState.isStart) return;
+    try {
+      await applyProfile(silence: true);
+    } catch (e) {
+      throw _RecoveryApplyException(e);
+    }
+  }
+
+  Future<ManagedProps> _restoreManagedProps(
+    ManagedProps props,
+    Object? script,
+  ) async {
+    if (script is String &&
+        script.isNotEmpty &&
+        ManagedScript.isCustom(props)) {
+      return props.copyWith(syncedVersion: await ManagedScript.save(script));
+    }
+    await ManagedScript.restore();
+    return props.copyWith(syncedVersion: null);
   }
 
   Future<void> _restoreArchiveProfiles(
     List<Profile> profiles,
     Iterable<ArchiveFile> files,
-    String homeDirPath,
-  ) async {
+    String homeDirPath, {
+    ProfileRecovery? recovery,
+  }) async {
     final fileMap = <String, ArchiveFile>{};
     final otherFiles = <ArchiveFile>[];
     for (final file in files) {
@@ -2728,15 +3708,19 @@ class AppController {
       if (!name.contains('/providers/') &&
           (name.endsWith('.yaml') || name.endsWith('.yml'))) {
         fileMap[basenameWithoutExtension(name)] = file;
-      } else {
+      } else if (recovery == null) {
         otherFiles.add(file);
+      } else if (recovery.providerFile(file, name) case final entry?) {
+        otherFiles.add(entry);
       }
     }
     await restoreBackupFiles(otherFiles, homeDirPath);
     for (final profile in profiles) {
-      final file = fileMap[profile.id];
-      if (file != null) {
+      for (final id in recovery?.sourceIds(profile.id) ?? [profile.id]) {
+        final file = fileMap[id];
+        if (file == null) continue;
         await profile.saveFile(file.content);
+        break;
       }
     }
   }
@@ -2750,19 +3734,22 @@ class AppController {
           try {
             await entity.delete(recursive: true);
           } catch (e) {
-            commonPrint.warn('Delete profile entity failed: $e');
+            commonPrint.warn(
+              'Delete profile file failed: $e',
+              module: 'Backup',
+            );
           }
         }
       }
     } catch (e) {
-      commonPrint.warn('Clean profiles dir for override failed: $e');
+      commonPrint.warn('Clean profiles dir failed: $e', module: 'Backup');
     }
   }
 
   /// Restore legacy
   Future<void> _recoveryLegacyBackup(
     Archive archive,
-    RecoveryOption recoveryOption,
+    BackupScope recoveryOption,
     String homeDirPath,
   ) async {
     // Separate config and profile files
@@ -2789,7 +3776,7 @@ class AppController {
       throw 'Config file is empty or corrupted';
     }
     final backupConfig = Config.compatibleFromJson(
-      json.decode(utf8.decode(configContent)),
+      json.decode(utf8.decode(configContent)) as Map<String, Object?>,
     );
 
     final recoveryStrategy = _ref.read(
@@ -2822,7 +3809,16 @@ class AppController {
       }
     }
 
-    await _restoreArchiveProfiles(profiles, profileFiles, homeDirPath);
+    final recovery = recoveryStrategy == RecoveryStrategy.compatible
+        ? ProfileRecovery.compatible(profiles, _ref.read(profilesProvider))
+        : null;
+    profiles = recovery?.profiles ?? profiles;
+    await _restoreArchiveProfiles(
+      profiles,
+      profileFiles,
+      homeDirPath,
+      recovery: recovery,
+    );
 
     Config limitedConfig = globalState.config.copyWith(profiles: profiles);
 
@@ -2834,7 +3830,9 @@ class AppController {
         accessControl = vpnProps.accessControl;
       } catch (_) {
         try {
-          final configJson = json.decode(utf8.decode(configFile.content));
+          final configJson = json.decode(
+            utf8.decode(configFile.content),
+          ) as Map<String, dynamic>;
           final vpnPropsJson = configJson['vpnProps'];
           if (vpnPropsJson != null && vpnPropsJson is Map) {
             final accessControlPropsJson = vpnPropsJson['accessControlProps'];
@@ -2857,9 +3855,7 @@ class AppController {
 
     _recoveryLimited(limitedConfig, recoveryOption);
     await savePreferences();
-    if (globalState.isStart) {
-      await applyProfile(silence: true);
-    }
+    await _applyRecoveredProfile();
 
     _showRecoveryResultMessage(profiles);
   }
@@ -2895,7 +3891,7 @@ class AppController {
         }
       }
     } catch (e) {
-      commonPrint.warn('Failed to extract label from YAML: $e');
+      commonPrint.warn('Read profile label failed: $e', module: 'Profile');
     }
     return null;
   }
@@ -2945,7 +3941,7 @@ class AppController {
   }
 
   /// Partial restore
-  void _recoveryLimited(Config config, RecoveryOption recoveryOption) {
+  void _recoveryLimited(Config config, BackupScope recoveryOption) {
     final profiles = config.profiles;
 
     // Restore subscriptions
@@ -2963,118 +3959,203 @@ class AppController {
 
     // Ensure current profile exists
     _ensureCurrentProfile(profiles);
+    _repairBundleScripts();
   }
 
   /// Full restore
-  void _recovery(Config config, RecoveryOption recoveryOption) {
+  void _recovery(
+    Config config,
+    BackupScope recoveryOption, {
+    ProfileRecovery? recovery,
+    bool? fromDesktop,
+  }) {
     final profiles = config.profiles;
+    final override =
+        _ref.read(appSettingProvider).recoveryStrategy ==
+        RecoveryStrategy.override;
 
-    // Restore subscriptions
     _restoreProfiles(profiles);
+    if (config.currentProfileId case final id?) {
+      _ref.read(currentProfileIdProvider.notifier).value = id;
+    }
+    _restoreScripts(config.scriptProps, override);
+    _restoreNodes(config.nodes, recovery, override);
 
-    final onlyProfiles = recoveryOption == RecoveryOption.onlyProfiles;
-    if (!onlyProfiles) {
-      // Restore settings
-
-      // 1. Clash config
-      if (system.isDesktop) {
-        // Desktop: preserve current TUN state, avoid mobile backup override
-        final currentTunEnable = _ref.read(patchClashConfigProvider).tun.enable;
-        _ref.read(patchClashConfigProvider.notifier).value = config
-            .patchClashConfig
-            .copyWith
-            .tun(enable: currentTunEnable);
-      } else {
-        // Mobile: restore directly
-        _ref.read(patchClashConfigProvider.notifier).value =
-            config.patchClashConfig;
-      }
-
-      // 2. App settings
-      final backupAppSetting = config.appSetting;
-      final currentAppSetting = _ref.read(appSettingProvider);
-
-      _ref.read(appSettingProvider.notifier).value = backupAppSetting.copyWith(
-        backupPassword: currentAppSetting.backupPassword,
-        recoveryStrategy: currentAppSetting.recoveryStrategy,
-        mobileDashboardWidgets: backupAppSetting.mobileDashboardWidgets,
-        desktopDashboardWidgets: backupAppSetting.desktopDashboardWidgets,
-        dashboardWidgets: system.isMobile
-            ? backupAppSetting.mobileDashboardWidgets
-            : backupAppSetting.desktopDashboardWidgets,
-      );
-
-      // 3. Restore current profile ID
-      _ref.read(currentProfileIdProvider.notifier).value =
-          config.currentProfileId;
-
-      // 4. Restore WebDAV settings
-      if (config.dav case final dav?) {
-        _ref.read(appDAVSettingProvider.notifier).value = dav;
-      }
-
-      // 5. Restore theme settings
-      _ref.read(themeSettingProvider.notifier).value = config.themeProps;
-
-      // 6. Restore window settings (desktop only)
-      if (system.isDesktop) {
-        _ref.read(windowSettingProvider.notifier).value = config.windowProps;
-      }
-
-      // 7. VPN settings
-      if (system.isMobile) {
-        final currentVpnProps = _ref.read(vpnSettingProvider);
-        final hasBackupAccessControl =
-            config.vpnProps.accessControl.enable ||
-            config.vpnProps.accessControl.acceptList.isNotEmpty ||
-            config.vpnProps.accessControl.rejectList.isNotEmpty;
-        _ref.read(vpnSettingProvider.notifier).value = config.vpnProps.copyWith(
-          accessControl: hasBackupAccessControl
-              ? config.vpnProps.accessControl
-              : currentVpnProps.accessControl,
-        );
-      } else if (system.isDesktop) {
-        // Desktop: restore network settings, preserve TUN state
-        final currentVpnProps = _ref.read(vpnSettingProvider);
-        _ref.read(networkSettingProvider.notifier).value = config.networkProps;
-
-        // Only restore non-platform-specific VPN settings
-        _ref.read(vpnSettingProvider.notifier).value = config.vpnProps.copyWith(
-          enable: currentVpnProps.enable, // Preserve current TUN state
-        );
-      }
-
-      // 8. Restore proxy style
-      _ref.read(proxiesStyleSettingProvider.notifier).value =
-          config.proxiesStyle;
-
-      // 9. Restore hotkey settings (desktop only)
-      if (system.isDesktop) {
-        _ref.read(hotKeyActionsProvider.notifier).value = config.hotKeyActions;
-      }
-
-      // 10. Restore script settings
-      final scriptIds = config.scriptProps.scripts.map((e) => e.id).toSet();
-      final currentScriptProps = _ref.read(scriptStateProvider);
-      final localScripts = currentScriptProps.scripts.where(
-        (script) => !scriptIds.contains(script.id),
-      );
-      if (_ref.read(appSettingProvider).recoveryStrategy ==
-          RecoveryStrategy.override) {
-        for (final script in localScripts) {
-          unawaited(script.deleteContent());
-        }
-        _ref.read(scriptStateProvider.notifier).value = config.scriptProps;
-      } else {
-        _ref.read(scriptStateProvider.notifier).value = config.scriptProps
-            .copyWith(
-              scripts: [...config.scriptProps.scripts, ...localScripts],
-            );
-      }
+    if (recoveryOption == BackupScope.all) {
+      _restoreSettings(config, fromDesktop);
     }
 
-    // Ensure current profile exists
     _ensureCurrentProfile(profiles);
+    _repairBundleScripts();
+  }
+
+  void _restoreScripts(ScriptProps scriptProps, bool override) {
+    final scriptIds = scriptProps.scripts.map((e) => e.id).toSet();
+    final localScripts = _ref
+        .read(scriptStateProvider)
+        .scripts
+        .where((script) => !scriptIds.contains(script.id));
+    if (override) {
+      for (final script in localScripts) {
+        unawaited(script.deleteContent());
+      }
+      _ref.read(scriptStateProvider.notifier).value = scriptProps;
+    } else {
+      _ref.read(scriptStateProvider.notifier).value = scriptProps.copyWith(
+        scripts: [...scriptProps.scripts, ...localScripts],
+      );
+    }
+  }
+
+  void _restoreNodes(
+    List<ProxyNode> nodes,
+    ProfileRecovery? recovery,
+    bool override,
+  ) {
+    final restored = [
+      for (final node in nodes)
+        recovery == null
+            ? node
+            : node.copyWith(
+                bindings: {
+                  for (final entry in node.bindings.entries)
+                    recovery.targetId(entry.key) ?? entry.key: entry.value,
+                },
+              ),
+    ];
+    if (override) {
+      _ref.read(nodesProvider.notifier).value = restored;
+      return;
+    }
+    final ids = {for (final node in restored) node.id};
+    final names = {for (final node in restored) node.name};
+    _ref.read(nodesProvider.notifier).value = [
+      ...restored,
+      for (final node in _ref.read(nodesProvider))
+        if (!ids.contains(node.id) && !names.contains(node.name)) node,
+    ];
+  }
+
+  void _restoreSettings(Config config, bool? fromDesktop) {
+    final sameOrigin = fromDesktop == system.isDesktop;
+    final foreign = fromDesktop != null && !sameOrigin;
+    final localAppSetting = _ref.read(appSettingProvider);
+    final localVpnProps = _ref.read(vpnSettingProvider);
+    final localNetworkProps = _ref.read(networkSettingProvider);
+
+    var appSetting = config.appSetting.copyWith(
+      backupPassword: localAppSetting.backupPassword,
+      recoveryStrategy: localAppSetting.recoveryStrategy,
+    );
+    var vpnProps = config.vpnProps;
+    var networkProps = sameOrigin
+        ? config.networkProps
+        : config.networkProps.copyWith(
+            bypassPrivateRouteAddress:
+                localNetworkProps.bypassPrivateRouteAddress,
+          );
+
+    if (system.isDesktop) {
+      vpnProps = vpnProps.copyWith(enable: localVpnProps.enable);
+      if (foreign) {
+        appSetting = appSetting.copyWith(
+          silentLaunch: localAppSetting.silentLaunch,
+          minimizeOnExit: localAppSetting.minimizeOnExit,
+          closeConnections: localAppSetting.closeConnections,
+          keepDockIcon: localAppSetting.keepDockIcon,
+          enableHighPriority: localAppSetting.enableHighPriority,
+          sidebarCollapsed: localAppSetting.sidebarCollapsed,
+          sidebarFlyout: localAppSetting.sidebarFlyout,
+          sidebarFlyoutOutsideTools: localAppSetting.sidebarFlyoutOutsideTools,
+          sidebarFlyoutDelay: localAppSetting.sidebarFlyoutDelay,
+          sidebarFlyoutEntries: localAppSetting.sidebarFlyoutEntries,
+          desktopDashboardWidgets: localAppSetting.desktopDashboardWidgets,
+          desktopDashboardSizes: localAppSetting.desktopDashboardSizes,
+        );
+        vpnProps = vpnProps.copyWith(
+          networkFix: localVpnProps.networkFix,
+          trayEnhancement: localVpnProps.trayEnhancement,
+          trayLeftClickBehavior: localVpnProps.trayLeftClickBehavior,
+          trayRightClickBehavior: localVpnProps.trayRightClickBehavior,
+          enableTraySpeed: localVpnProps.enableTraySpeed,
+          alwaysShowTitleBar: localVpnProps.alwaysShowTitleBar,
+        );
+        networkProps = networkProps.copyWith(
+          systemProxy: localNetworkProps.systemProxy,
+          profileSwitchMode: localNetworkProps.profileSwitchMode,
+        );
+      }
+      _ref.read(patchClashConfigProvider.notifier).value = config
+          .patchClashConfig
+          .copyWith
+          .tun(enable: _ref.read(patchClashConfigProvider).tun.enable);
+      if (!foreign) {
+        _ref.read(windowSettingProvider.notifier).value = config.windowProps;
+        _ref.read(hotKeyActionsProvider.notifier).value = config.hotKeyActions;
+      }
+    } else {
+      final accessControl = vpnProps.accessControl;
+      final hasBackupAccessControl =
+          accessControl.enable ||
+          accessControl.acceptList.isNotEmpty ||
+          accessControl.rejectList.isNotEmpty;
+      if (!hasBackupAccessControl) {
+        vpnProps = vpnProps.copyWith(
+          accessControl: localVpnProps.accessControl,
+        );
+      }
+      if (foreign) {
+        appSetting = appSetting.copyWith(
+          hidden: localAppSetting.hidden,
+          enableNavBarHapticFeedback:
+              localAppSetting.enableNavBarHapticFeedback,
+          mobileDashboardWidgets: localAppSetting.mobileDashboardWidgets,
+          mobileDashboardSizes: localAppSetting.mobileDashboardSizes,
+        );
+        vpnProps = vpnProps.copyWith(
+          enable: localVpnProps.enable,
+          systemProxy: localVpnProps.systemProxy,
+          allowBypass: localVpnProps.allowBypass,
+          dozeSuspend: localVpnProps.dozeSuspend,
+          quickResponse: localVpnProps.quickResponse,
+          storeFix: localVpnProps.storeFix,
+          highPriorityNotification: localVpnProps.highPriorityNotification,
+          networkSpeedNotification: localVpnProps.networkSpeedNotification,
+        );
+      }
+      _ref.read(patchClashConfigProvider.notifier).value =
+          config.patchClashConfig;
+    }
+
+    _ref.read(appSettingProvider.notifier).value = appSetting.copyWith(
+      dashboardWidgets: system.isMobile
+          ? appSetting.mobileDashboardWidgets
+          : appSetting.desktopDashboardWidgets,
+    );
+    _ref.read(vpnSettingProvider.notifier).value = vpnProps;
+    _ref.read(networkSettingProvider.notifier).value = networkProps;
+    if (config.dav case final dav?) {
+      _ref.read(appDAVSettingProvider.notifier).value = dav;
+    }
+    _ref.read(themeSettingProvider.notifier).value = config.themeProps.copyWith(
+      wallpaper: _ref.read(themeSettingProvider).wallpaper,
+    );
+    _ref.read(proxiesStyleSettingProvider.notifier).value = config.proxiesStyle;
+    _ref.read(trafficStatsSettingProvider.notifier).value =
+        config.trafficStatsProps;
+    _ref.read(overrideDnsProvider.notifier).value = config.overrideDns;
+    _ref.read(nodeDnsProvider.notifier).value = config.nodeDns;
+    _ref.read(overrideNtpProvider.notifier).value = config.overrideNtp;
+    _ref.read(overrideSnifferProvider.notifier).value = config.overrideSniffer;
+    _ref.read(overrideTunnelProvider.notifier).value = config.overrideTunnel;
+    _ref.read(overrideExperimentalProvider.notifier).value =
+        config.overrideExperimental;
+    _ref.read(nodeExcludeFilterProvider.notifier).value =
+        config.nodeExcludeFilter;
+    _ref.read(healthCheckTimeoutProvider.notifier).value =
+        config.healthCheckTimeout;
+    _ref.read(testIntervalProvider.notifier).value = config.testInterval;
+    _ref.read(testToleranceProvider.notifier).value = config.testTolerance;
   }
 
   Future<T?> safeRun<T>(

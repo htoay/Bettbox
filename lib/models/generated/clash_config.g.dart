@@ -78,22 +78,7 @@ _Sniffer _$SnifferFromJson(Map<String, dynamic> json) => _Sniffer(
       (json['skip-dst-address'] as List<dynamic>?)
           ?.map((e) => e as String)
           .toList() ??
-      const [
-        '91.108.56.0/22',
-        '91.108.4.0/22',
-        '91.108.8.0/22',
-        '91.108.16.0/22',
-        '91.108.12.0/22',
-        '149.154.160.0/20',
-        '91.105.192.0/23',
-        '91.108.20.0/22',
-        '185.76.151.0/24',
-        '2001:b28:f23d::/48',
-        '2001:b28:f23f::/48',
-        '2001:67c:4e8::/48',
-        '2001:b28:f23c::/48',
-        '2a0a:f280::/32',
-      ],
+      telegramCidrs,
   skipDomain:
       (json['skip-domain'] as List<dynamic>?)
           ?.map((e) => e as String)
@@ -242,7 +227,7 @@ Map<String, dynamic> _$FallbackFilterToJson(_FallbackFilter instance) =>
 
 _Dns _$DnsFromJson(Map<String, dynamic> json) => _Dns(
   enable: json['enable'] as bool? ?? true,
-  listen: json['listen'] as String? ?? '0.0.0.0:10053',
+  listen: json['listen'] as String? ?? '0.0.0.0:1053',
   preferH3: json['prefer-h3'] as bool? ?? false,
   cacheAlgorithm:
       $enumDecodeNullable(_$CacheAlgorithmEnumMap, json['cache-algorithm']) ??
@@ -255,7 +240,7 @@ _Dns _$DnsFromJson(Map<String, dynamic> json) => _Dns(
       (json['default-nameserver'] as List<dynamic>?)
           ?.map((e) => e as String)
           .toList() ??
-      const ['114.114.114.114'],
+      const ['223.6.6.6', '119.29.29.29'],
   enhancedMode:
       $enumDecodeNullable(_$DnsModeEnumMap, json['enhanced-mode']) ??
       DnsMode.fakeIp,
@@ -272,9 +257,8 @@ _Dns _$DnsFromJson(Map<String, dynamic> json) => _Dns(
         '*',
         'rule-set:private_bettbox',
         'rule-set:fakeip-filter_bettbox',
-        'rule-set:category-ntp_bettbox',
-        'rule-set:cn_bettbox',
         'rule-set:connectivity-check_bettbox',
+        'rule-set:cn_bettbox',
       ],
   fakeIpTtl: (json['fake-ip-ttl'] as num?)?.toInt() ?? 1,
   nameserverPolicy:
@@ -282,7 +266,8 @@ _Dns _$DnsFromJson(Map<String, dynamic> json) => _Dns(
         (k, e) => MapEntry(k, e as String),
       ) ??
       const {
-        'rule-set:cn_bettbox': '119.29.29.29',
+        'rule-set:cn_bettbox':
+            'https://223.5.5.5/dns-query#DIRECT, https://doh.pub/dns-query#DIRECT',
         'rule-set:private_bettbox': 'system',
         '*': 'system',
       },
@@ -290,7 +275,7 @@ _Dns _$DnsFromJson(Map<String, dynamic> json) => _Dns(
       (json['nameserver'] as List<dynamic>?)
           ?.map((e) => e as String)
           .toList() ??
-      const ['1.1.1.1'],
+      const ['tcp://1.1.1.1#RULES', '8.8.8.8#RULES'],
   fallback:
       (json['fallback'] as List<dynamic>?)?.map((e) => e as String).toList() ??
       const [],
@@ -298,20 +283,26 @@ _Dns _$DnsFromJson(Map<String, dynamic> json) => _Dns(
       (json['proxy-server-nameserver'] as List<dynamic>?)
           ?.map((e) => e as String)
           .toList() ??
-      const ['tls://223.6.6.6#DIRECT', 'https://doh.pub/dns-query#DIRECT'],
+      const [
+        'https://223.5.5.5/dns-query#DIRECT',
+        'https://doh.pub/dns-query#DIRECT',
+      ],
   directNameserver:
       (json['direct-nameserver'] as List<dynamic>?)
           ?.map((e) => e as String)
           .toList() ??
-      const [],
+      const [
+        'https://223.5.5.5/dns-query#DIRECT',
+        'https://doh.pub/dns-query#DIRECT',
+      ],
   directNameserverFollowPolicy:
-      json['direct-nameserver-follow-policy'] as bool? ?? false,
+      json['direct-nameserver-follow-policy'] as bool? ?? true,
   fallbackFilter: json['fallback-filter'] == null
       ? const FallbackFilter()
       : FallbackFilter.fromJson(
           json['fallback-filter'] as Map<String, dynamic>,
         ),
-  fallbackLazyQuery: json['fallback-lazy-query'] as bool? ?? false,
+  fallbackLazyQuery: json['fallback-lazy-query'] as bool? ?? true,
 );
 
 Map<String, dynamic> _$DnsToJson(_Dns instance) => <String, dynamic>{
@@ -428,6 +419,11 @@ _ClashConfigSnippet _$ClashConfigSnippetFromJson(Map<String, dynamic> json) =>
               ?.map((e) => ProxyGroup.fromJson(e as Map<String, dynamic>))
               .toList() ??
           const [],
+      proxies:
+          (json['proxies'] as List<dynamic>?)
+              ?.map((e) => e as String)
+              .toList() ??
+          const [],
       rule: json['rules'] == null ? const [] : _genRule(json['rules'] as List?),
       ruleProvider: json['rule-providers'] == null
           ? const []
@@ -440,6 +436,7 @@ _ClashConfigSnippet _$ClashConfigSnippetFromJson(Map<String, dynamic> json) =>
 Map<String, dynamic> _$ClashConfigSnippetToJson(_ClashConfigSnippet instance) =>
     <String, dynamic>{
       'proxy-groups': instance.proxyGroups,
+      'proxies': instance.proxies,
       'rules': instance.rule,
       'rule-providers': instance.ruleProvider,
       'sub-rules': instance.subRules,
@@ -523,9 +520,10 @@ _ClashConfig _$ClashConfigFromJson(Map<String, dynamic> json) => _ClashConfig(
         json['external-controller'],
       ) ??
       ExternalControllerStatus.close,
+  externalControllerPort:
+      (json['external-controller-port'] as num?)?.toInt() ??
+      defaultExternalControllerPort,
   secret: json['secret'] as String?,
-  externalUiName: json['external-ui-name'] as String?,
-  externalUiUrl: json['external-ui-url'] as String?,
   hosts:
       (json['hosts'] as Map<String, dynamic>?)?.map(
         (k, e) => MapEntry(k, e as String),
@@ -564,9 +562,8 @@ Map<String, dynamic> _$ClashConfigToJson(_ClashConfig instance) =>
       'global-ua': instance.globalUa,
       'external-controller':
           _$ExternalControllerStatusEnumMap[instance.externalController]!,
+      'external-controller-port': instance.externalControllerPort,
       'secret': instance.secret,
-      'external-ui-name': instance.externalUiName,
-      'external-ui-url': instance.externalUiUrl,
       'hosts': instance.hosts,
     };
 
@@ -586,6 +583,7 @@ const _$LogLevelEnumMap = {
 
 const _$FindProcessModeEnumMap = {
   FindProcessMode.always: 'always',
+  FindProcessMode.strict: 'strict',
   FindProcessMode.off: 'off',
 };
 

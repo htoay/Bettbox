@@ -107,14 +107,14 @@ func ApplyConfig(cfg *config.Config, force bool) {
 	// updateListeners(cfg.General, cfg.Listeners, force)
 	// updateTun(cfg.General) // tun should not care "force"
 	updateIPTables(cfg)
-	updateTunnels(cfg.Tunnels)
+	// updateTunnels(cfg.Tunnels)
 
 	tunnel.OnInnerLoading()
 
 	initInnerTcp()
 	loadProvider(cfg.Providers)
 	updateProfile(cfg)
-	loadProvider(cfg.RuleProviders)
+	loadRuleProviders(cfg.RuleProviders)
 	runtime.GC()
 	tunnel.OnRunning()
 	updateUpdater(cfg)
@@ -243,6 +243,7 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
 		resolver.ProxyServerHostResolver = nil
 		resolver.DirectHostResolver = nil
 		dns.ReCreateServer("", nil, nil)
+		cachefile.FlushPendingFakeIP()
 		return
 	}
 
@@ -265,18 +266,20 @@ func updateDNS(c *config.DNS, generalIPv6 bool) {
 		CacheMaxSize:         c.CacheMaxSize,
 	})
 	m := dns.NewEnhancer(dns.EnhancerConfig{
-		IPv6:          ipv6,
-		EnhancedMode:  c.EnhancedMode,
-		FakeIPPool:    c.FakeIPPool,
-		FakeIPPool6:   c.FakeIPPool6,
-		FakeIPSkipper: c.FakeIPSkipper,
-		FakeIPTTL:     c.FakeIPTTL,
-		UseHosts:      c.UseHosts,
+		IPv6:                 ipv6,
+		EnhancedMode:         c.EnhancedMode,
+		FakeIPPool:           c.FakeIPPool,
+		FakeIPPool6:          c.FakeIPPool6,
+		FakeIPSkipper:        c.FakeIPSkipper,
+		FakeIPTTL:            c.FakeIPTTL,
+		UseHosts:             c.UseHosts,
+		FakeIPDisableMapping: c.FakeIPDisableMapping,
 	})
 
 	// reuse cache of old host mapper
 	if old := resolver.DefaultHostMapper; old != nil {
 		m.PatchFrom(old.(*dns.ResolverEnhancer))
+		cachefile.FlushPendingFakeIP()
 	}
 
 	s := dns.NewService(r, m)
@@ -539,6 +542,7 @@ func Shutdown() {
 	listener.Cleanup()
 	tproxy.CleanupTProxyIPTables()
 	resolver.StoreFakePoolState()
+	cachefile.FlushPendingFakeIP()
 
 	log.Warnln("Mihomo shutting down")
 }
