@@ -122,6 +122,9 @@ func (hc *HealthCheck) touch() {
 }
 
 func (hc *HealthCheck) checkWith(reuse time.Duration) {
+	if !hc.waitHold() {
+		return
+	}
 	if len(hc.proxies) == 0 {
 		return
 	}
@@ -162,11 +165,12 @@ func (hc *HealthCheck) execute(b *errgroup.Group, url, uid string, option *extra
 		filterReg = hc.compileOptionFilter(option)
 	}
 
+	status := expectedStatus.String()
 	for _, proxy := range hc.selectBatch(url, filterReg, reuse) {
 		p := proxy
 		b.Go(func() error {
 			log.Debugln("Health Checking, proxy: %s, url: %s, id: {%s}", p.Name(), url, uid)
-			hc.urlTest(p, url, expectedStatus, reuse)
+			hc.urlTest(p, url, expectedStatus, status, reuse)
 			log.Debugln("Health Checked, proxy: %s, url: %s, alive: %t, delay: %d ms uid: {%s}", p.Name(), url, p.AliveForTestUrl(url), p.LastDelayForTestUrl(url), uid)
 			return nil
 		})

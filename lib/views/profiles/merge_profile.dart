@@ -6,7 +6,7 @@ import 'package:bett_box/models/models.dart';
 import 'package:bett_box/providers/providers.dart';
 import 'package:bett_box/state.dart';
 import 'package:bett_box/views/profiles/managed_options.dart';
-import 'package:bett_box/views/profiles/scripts.dart'
+import 'package:bett_box/views/profiles/script_options.dart'
     show processScriptOptions, showScriptCustomOptions;
 import 'package:bett_box/widgets/widgets.dart';
 import 'package:flutter/foundation.dart';
@@ -583,7 +583,7 @@ class _MergeProfileViewState extends ConsumerState<MergeProfileView> {
         ? null
         : processScriptOptions(customData, custom).options;
     String labelOf(String id) => id == managedScriptId
-        ? appLocalizations.builtInManagedMode
+        ? appLocalizations.managedMode
         : scriptProps.findScript(id)?.label ?? id;
     final defaults = _defaults;
     final enabled = defaults?.entries

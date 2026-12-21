@@ -186,6 +186,14 @@ class _GoogleBottomNavBarState extends ConsumerState<GoogleBottomNavBar>
     _dragOffset.value = 0.0;
   }
 
+  void _onSemanticTap(int index) {
+    if (index != widget.selectedIndex) {
+      widget.onTabChange(index);
+      return;
+    }
+    widget.onTabReselect?.call(index);
+  }
+
   int _indexFromLocalDx(double dx) {
     const borderWidth = 1.0;
     final innerWidth = math.max(0.0, _barWidth - (2 * borderWidth));
@@ -264,7 +272,7 @@ class _GoogleBottomNavBarState extends ConsumerState<GoogleBottomNavBar>
             if (downPos == null) return;
             _velocityTracker?.addPosition(event.timeStamp, event.localPosition);
             final delta = event.localPosition - downPos;
-            if (delta.dy < -50 || delta.dy > 80) {
+            if (!_isDragging && (delta.dy < -50 || delta.dy > 80)) {
               _dragCancel = true;
               _isDragging = false;
               _velocityTracker = null;
@@ -277,7 +285,9 @@ class _GoogleBottomNavBarState extends ConsumerState<GoogleBottomNavBar>
             }
 
             final slotWidth = _slotWidth;
-            if (!_isDragging && delta.dx.abs() > 4) {
+            if (!_isDragging &&
+                delta.dx.abs() > 4 &&
+                delta.dx.abs() >= delta.dy.abs()) {
               _isDragging = true;
               _jumpFromIndex = null;
               _jumpToIndex = null;
@@ -526,35 +536,44 @@ class _GoogleBottomNavBarState extends ConsumerState<GoogleBottomNavBar>
                                       }
 
                                       return Expanded(
-                                        child: Center(
-                                          child: Transform.scale(
-                                            scale: itemScale,
-                                            alignment: Alignment.center,
-                                            child: Column(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                IconTheme(
-                                                  data: IconThemeData(
-                                                    color: itemColor,
-                                                    size: 22,
-                                                  ),
-                                                  child:
-                                                      context.resolveIconWidget(
+                                        child: Semantics(
+                                          container: true,
+                                          button: true,
+                                          selected:
+                                              index == widget.selectedIndex,
+                                          onTap: () => _onSemanticTap(index),
+                                          child: Center(
+                                            child: Transform.scale(
+                                              scale: itemScale,
+                                              alignment: Alignment.center,
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  IconTheme(
+                                                    data: IconThemeData(
+                                                      color: itemColor,
+                                                      size: 22,
+                                                    ),
+                                                    child:
+                                                        context
+                                                            .resolveIconWidget(
+                                                              item.icon,
+                                                            ) ??
                                                         item.icon,
-                                                      ) ??
-                                                      item.icon,
-                                                ),
-                                                const SizedBox(height: 2),
-                                                Text(
-                                                  localizedLabels[index],
-                                                  style: itemTextStyle.copyWith(
-                                                    color: itemColor,
                                                   ),
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                ),
-                                              ],
+                                                  const SizedBox(height: 2),
+                                                  Text(
+                                                    localizedLabels[index],
+                                                    style: itemTextStyle
+                                                        .copyWith(
+                                                          color: itemColor,
+                                                        ),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                ],
+                                              ),
                                             ),
                                           ),
                                         ),

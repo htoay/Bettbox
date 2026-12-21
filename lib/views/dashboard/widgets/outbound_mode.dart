@@ -40,15 +40,16 @@ class OutboundMode extends StatelessWidget {
                       fit: FlexFit.tight,
                       child: Material(
                         color: Colors.transparent,
-                        child: Focus(
-                          child: Builder(
-                            builder: (context) {
-                              final isFocused = Focus.of(context).hasFocus;
-                              return InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                onTap: () {
-                                  globalState.appController.changeMode(item);
-                                },
+                        child: FocusStateBuilder(
+                          builder: (context, isFocused) {
+                            return InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () {
+                                globalState.appController.changeMode(item);
+                              },
+                              child: Semantics(
+                                checked: item == mode,
+                                inMutuallyExclusiveGroup: true,
                                 child: Container(
                                   decoration: BoxDecoration(
                                     borderRadius: BorderRadius.circular(10),
@@ -94,9 +95,9 @@ class OutboundMode extends StatelessWidget {
                                     ],
                                   ),
                                 ),
-                              );
-                            },
-                          ),
+                              ),
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -201,34 +202,34 @@ class _OutboundModeButton extends StatelessWidget {
             right: selected || last ? full : inner,
           ),
         );
-        return Focus(
-          child: Builder(
-            builder: (context) {
-              final isFocused =
-                  globalState.isAndroidTV && Focus.of(context).hasFocus;
-              return AnimatedContainer(
-                duration: midDuration,
-                curve: Curves.easeOutCubic,
-                decoration: ShapeDecoration(
-                  color: selected
-                      ? colorScheme.primary.withValues(
-                          alpha: isLight ? 0.12 : 0.20,
-                        )
-                      : colorScheme.onSurface.withValues(
-                          alpha: isLight ? 0.04 : 0.06,
-                        ),
-                  shape: shape.copyWith(
-                    side: isFocused
-                        ? BorderSide(color: colorScheme.primary, width: 2)
-                        : BorderSide.none,
-                  ),
+        return FocusStateBuilder(
+          builder: (context, focused) {
+            final isFocused = globalState.isAndroidTV && focused;
+            return AnimatedContainer(
+              duration: midDuration,
+              curve: Curves.easeOutCubic,
+              decoration: ShapeDecoration(
+                color: selected
+                    ? colorScheme.primary.withValues(
+                        alpha: isLight ? 0.12 : 0.20,
+                      )
+                    : colorScheme.onSurface.withValues(
+                        alpha: isLight ? 0.04 : 0.06,
+                      ),
+                shape: shape.copyWith(
+                  side: isFocused
+                      ? BorderSide(color: colorScheme.primary, width: 2)
+                      : BorderSide.none,
                 ),
-                child: Material(
-                  color: Colors.transparent,
-                  shape: shape,
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () => globalState.appController.changeMode(mode),
+              ),
+              child: Material(
+                color: Colors.transparent,
+                shape: shape,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => globalState.appController.changeMode(mode),
+                  child: Semantics(
+                    selected: selected,
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -251,9 +252,9 @@ class _OutboundModeButton extends StatelessWidget {
                     ),
                   ),
                 ),
-              );
-            },
-          ),
+              ),
+            );
+          },
         );
       },
     );

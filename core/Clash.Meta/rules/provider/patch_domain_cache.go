@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/metacubex/mihomo/component/trie"
@@ -32,18 +33,36 @@ var errInvalidFlatRuleSet = errors.New("invalid flat domain ruleset")
 type flatDomainStrategy struct {
 	domainStrategy
 	release func()
+	path    string
+	broken  atomic.Bool
 }
 
-func (d *flatDomainStrategy) Match(metadata *C.Metadata, helper C.RuleMatchHelper) bool {
-	matched := d.domainStrategy.Match(metadata, helper)
+func (d *flatDomainStrategy) Match(metadata *C.Metadata, helper C.RuleMatchHelper) (matched bool) {
+	if d.broken.Load() {
+		return false
+	}
+	defer d.recoverCorrupt()
+	matched = d.domainStrategy.Match(metadata, helper)
 	runtime.KeepAlive(d)
-	return matched
+	return
 }
 
-func (d *flatDomainStrategy) WriteMrs(w io.Writer) error {
-	err := d.domainStrategy.WriteMrs(w)
+func (d *flatDomainStrategy) WriteMrs(w io.Writer) (err error) {
+	err = errInvalidFlatRuleSet
+	if d.broken.Load() {
+		return
+	}
+	defer d.recoverCorrupt()
+	err = d.domainStrategy.WriteMrs(w)
 	runtime.KeepAlive(d)
-	return err
+	return
+}
+
+func (d *flatDomainStrategy) recoverCorrupt() {
+	if r := recover(); r != nil && d.broken.CompareAndSwap(false, true) {
+		log.Warnln("[RuleSet] cache %s is corrupted: %v", d.path, r)
+		_ = os.Remove(d.path)
+	}
 }
 
 func (d *flatDomainStrategy) DumpMrs(f func(key string) bool) {
@@ -135,6 +154,9 @@ func (c *domainRuleCache) prune() {
 		if entry.IsDir() {
 			continue
 		}
+		if trie.PruneFlatTempFile(c.dir, entry) {
+			continue
+		}
 		entryName := entry.Name()
 		entryPath := filepath.Join(c.dir, entryName)
 		if strings.HasPrefix(entryName, c.prefix) {
@@ -175,30 +197,11 @@ func writeFlatDomainStrategy(path string, name string, ds *domainStrategy) error
 	buf = binary.AppendUvarint(buf, uint64(len(name)))
 	buf = append(buf, name...)
 	binary.LittleEndian.PutUint64(buf[16:], uint64(len(buf)))
-
-	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	tmp := file.Name()
-	_, err = file.Write(buf)
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return trie.WriteFlatFileAtomic(path, buf)
 }
 
 func openFlatDomainStrategy(path string, name string) (*flatDomainStrategy, error) {
-	data, release, err := mapFlatRuleFile(path)
+	data, release, err := trie.MapFlatFile(path, flatRuleHeaderSize)
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +212,7 @@ func openFlatDomainStrategy(path string, name string) (*flatDomainStrategy, erro
 		}
 		return nil, err
 	}
+	strategy.path = path
 	if release != nil {
 		strategy.release = release
 		runtime.SetFinalizer(strategy, func(s *flatDomainStrategy) {

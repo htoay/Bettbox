@@ -214,12 +214,18 @@ jobs:
       - name: Setup Golang
         uses: actions/setup-go@v6
         with:
-          go-version: ${{ matrix.compatible == true && '1.24.x' || '1.25.x' }}
+          go-download-base-url: 'https://github.com/MetaCubeX/go/releases/download/build'
+          go-version: '1.26'
           cache-dependency-path: core/go.sum
 
       - name: Select Xcode (macOS)
         if: matrix.platform == 'macos'
         run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+
+      - name: Ensure unzip (Windows)
+        if: ${{ matrix.platform == 'windows' && !contains(matrix.os, 'arm') }}
+        shell: bash
+        run: command -v unzip || choco install unzip -y --no-progress
 
       - name: Setup Flutter
         if: ${{ !contains(matrix.os, 'arm') }}
@@ -270,20 +276,6 @@ jobs:
       - name: Disable Swift Package Manager (macOS)
         if: matrix.platform == 'macos'
         run: flutter config --no-enable-swift-package-manager
-
-      - name: Patch for Windows
-        if: matrix.platform == 'windows'
-        shell: bash
-        run: |
-          cd core
-          SING_TUN_VERSION=$(grep -E 'github\.com/metacubex/sing-tun\s+v[^[:space:]]+' go.mod | awk '{print $2}')
-          echo "Detected sing-tun version: ${SING_TUN_VERSION}"
-          go mod download github.com/metacubex/sing-tun@${SING_TUN_VERSION}
-          MOD_CACHE=$(go env GOMODCACHE | tr '\\' '/')
-          FILE="${MOD_CACHE}/github.com/metacubex/sing-tun@${SING_TUN_VERSION}/tun_windows.go"
-          echo "Patching ${FILE}"
-          chmod +w "${FILE}"
-          perl -pi -e 's/inetIf\.ForwardingEnabled = true/inetIf.ForwardingEnabled = false/g' "${FILE}"
 
       - name: Build Bettbox (Non-Windows)
         if: matrix.platform != 'windows'

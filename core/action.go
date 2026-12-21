@@ -40,8 +40,8 @@ func (result ActionResult) Json() ([]byte, error) {
 	}
 	text, raw := data.(string)
 	raw = raw && utf8.ValidString(text) && strings.IndexByte(text, 0) < 0
-	var payload []byte
-	if !raw {
+	payload, message := data.(json.RawMessage)
+	if !raw && !message {
 		var err error
 		if payload, err = json.Marshal(data); err != nil {
 			return nil, err
@@ -51,7 +51,7 @@ func (result ActionResult) Json() ([]byte, error) {
 		Id:     result.Id,
 		Method: result.Method,
 		Code:   result.Code,
-		Raw:    raw,
+		Raw:    raw || message,
 	})
 	if err != nil {
 		return nil, err
@@ -91,6 +91,24 @@ func getStringData(data any) string {
 		}
 		return string(b)
 	}
+}
+
+var stateActions = make(chan func(), 64)
+
+func init() {
+	go func() {
+		for run := range stateActions {
+			run()
+		}
+	}()
+}
+
+func dispatchAction(action *Action, result ActionResult) {
+	if action.Method == setStateMethod {
+		stateActions <- func() { handleAction(action, result) }
+		return
+	}
+	go handleAction(action, result)
 }
 
 func handleAction(action *Action, result ActionResult) {
@@ -304,6 +322,23 @@ func handleAction(action *Action, result ActionResult) {
 		return
 	case ageCryptMethod:
 		result.success(toolbox.HandleAgeCrypt(action.Data.(string)))
+		return
+	case getDelayHistoryMethod:
+		result.success(handleGetDelayHistory(action.Data.(string)))
+		return
+	case getDelayRankingMethod:
+		result.success(handleGetDelayRanking(action.Data.(string)))
+		return
+	case getDelayHistoryUsageMethod:
+		result.success(handleGetDelayHistoryUsage())
+		return
+	case clearDelayHistoryMethod:
+		clearDelayStore()
+		result.success("true")
+		return
+	case clearDelayScopeMethod:
+		clearDelayScope(action.Data.(string))
+		result.success("true")
 		return
 	case getConnectionsMethod:
 		result.success(handleGetConnections())

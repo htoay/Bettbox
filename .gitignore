@@ -1,6 +1,9 @@
 # Miscellaneous
 *.md
 !/README.md
+!/CHANGELOG.md
+!/DISCLAIMER.md
+!/DISCLAIMER_en.md
 !/readme/*.md
 !/SIGNING-POLICY.md
 !.github/release_template.md
@@ -76,6 +79,7 @@ app.*.map.json
 /assets/data/zash.zip
 /assets/data/*.gz
 /assets/data/BundleMRS.7z
+/assets/data/*.tmp
 # Miscellaneous
 !/docs/*.md
 # 本机审计笔记：含本机排查细节（设备/构建环境），按约定不入库。

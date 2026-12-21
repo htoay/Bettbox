@@ -475,19 +475,43 @@ class _NodeTag extends StatelessWidget {
   }
 }
 
+List<ProxyNode> filterNodes(List<ProxyNode> nodes, String query) {
+  final keyword = query.toLowerCase();
+  if (keyword.isEmpty) return nodes;
+  return [
+    for (final node in nodes)
+      if (node.name.toLowerCase().contains(keyword)) node,
+  ];
+}
+
 class NodeItem extends ConsumerWidget {
   final ProxyNode node;
+  final bool? selected;
+  final VoidCallback? onSelect;
+  final VoidCallback? onLongPress;
 
-  const NodeItem({super.key, required this.node});
+  const NodeItem({
+    super.key,
+    required this.node,
+    this.selected,
+    this.onSelect,
+    this.onLongPress,
+  });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final (profileId, managed) = ref.watch(
+    final (profileId, managed, bundle) = ref.watch(
       currentProfileProvider.select(
-        (profile) => (profile?.id, profile?.isManaged ?? true),
+        (profile) =>
+            (profile?.id, profile?.isManaged ?? true, profile?.bundle != null),
       ),
     );
-    final binding = node.bindingOf(profileId ?? '', managed: managed);
+    final scripted = !bundle && ref.watch(currentProfileScriptProvider) != null;
+    final binding = node.bindingOf(
+      profileId ?? '',
+      managed: managed,
+      scripted: scripted,
+    );
     final front = node.isLanding ? binding?.front : null;
     final missing =
         front != null &&
@@ -512,8 +536,13 @@ class NodeItem extends ConsumerWidget {
       final front? => '${appLocalizations.frontProxy}: $front',
       _ => null,
     };
+    final selected = this.selected;
     return CommonCard(
-      onPressed: () => showEditNode(context, node),
+      isSelected: selected,
+      onPressed: selected == null
+          ? () => showEditNode(context, node)
+          : onSelect,
+      onLongPress: selected == null ? onLongPress : null,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
         child: Row(
@@ -563,16 +592,27 @@ class NodeItem extends ConsumerWidget {
                 ],
               ),
             ),
-            Switch(
-              value: node.enable && node.isSupported,
-              onChanged: node.isSupported
-                  ? (value) {
-                      ref
-                          .read(nodesProvider.notifier)
-                          .setNode(node.copyWith(enable: value));
-                    }
-                  : null,
-            ),
+            if (selected != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ExcludeSemantics(
+                  child: Checkbox(
+                    value: selected,
+                    onChanged: (_) => onSelect?.call(),
+                  ),
+                ),
+              )
+            else
+              Switch(
+                value: node.enable && node.isSupported,
+                onChanged: node.isSupported
+                    ? (value) {
+                        ref
+                            .read(nodesProvider.notifier)
+                            .setNode(node.copyWith(enable: value));
+                      }
+                    : null,
+              ),
           ],
         ),
       ),
@@ -582,8 +622,17 @@ class NodeItem extends ConsumerWidget {
 
 class NodesBody extends ConsumerStatefulWidget {
   final String query;
+  final Set<String>? selected;
+  final ValueChanged<String>? onSelect;
+  final ValueChanged<String>? onLongPress;
 
-  const NodesBody({super.key, this.query = ''});
+  const NodesBody({
+    super.key,
+    this.query = '',
+    this.selected,
+    this.onSelect,
+    this.onLongPress,
+  });
 
   @override
   ConsumerState<NodesBody> createState() => _NodesBodyState();
@@ -608,13 +657,8 @@ class _NodesBodyState extends ConsumerState<NodesBody> {
         icon: Icons.device_hub,
       );
     }
-    final query = widget.query.toLowerCase();
-    final visible = query.isEmpty
-        ? nodes
-        : [
-            for (final node in nodes)
-              if (node.name.toLowerCase().contains(query)) node,
-          ];
+    final visible = filterNodes(nodes, widget.query);
+    final selected = widget.selected;
     if (visible.isEmpty) {
       return NullStatus(label: appLocalizations.noData, icon: Icons.search);
     }
@@ -641,10 +685,16 @@ class _NodesBodyState extends ConsumerState<NodesBody> {
                           : 0),
                 ),
                 itemCount: visible.length,
-                itemBuilder: (_, index) => NodeItem(
-                  key: ValueKey(visible[index].id),
-                  node: visible[index],
-                ),
+                itemBuilder: (_, index) {
+                  final node = visible[index];
+                  return NodeItem(
+                    key: ValueKey(node.id),
+                    node: node,
+                    selected: selected?.contains(node.id),
+                    onSelect: () => widget.onSelect?.call(node.id),
+                    onLongPress: () => widget.onLongPress?.call(node.id),
+                  );
+                },
                 separatorBuilder: (_, _) => const SizedBox(height: 14),
               ),
             ),

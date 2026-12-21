@@ -39,6 +39,7 @@ mixin ClashInterface {
     String? providersPath,
     bool refresh,
     bool nodeDns,
+    List<Map<String, dynamic>> nodes,
   });
 
   Future<Result<dynamic>> mergeProfiles(String params);
@@ -50,6 +51,8 @@ mixin ClashInterface {
     String? ageSecretKey,
     List<String> disabledGroups,
     bool snippet,
+    bool count,
+    String providersPath,
   });
 
   Future<Map<String, String>> generateAgeKeyPair({bool hybrid = false});
@@ -455,6 +458,7 @@ abstract class ClashHandlerInterface with ClashInterface {
     String? providersPath,
     bool refresh = false,
     bool nodeDns = false,
+    List<Map<String, dynamic>> nodes = const [],
   }) {
     return invoke<Result<dynamic>>(
       method: ActionMethod.exportConfig,
@@ -466,6 +470,7 @@ abstract class ClashHandlerInterface with ClashInterface {
         'providers-path': providersPath ?? '',
         'refresh': refresh,
         'node-dns': nodeDns,
+        'nodes': nodes,
       }),
       timeout: const Duration(seconds: 60),
       defaultValue: Result.error('exportConfig timeout'),
@@ -506,12 +511,16 @@ abstract class ClashHandlerInterface with ClashInterface {
     String? ageSecretKey,
     List<String> disabledGroups = const [],
     bool snippet = false,
+    bool count = false,
+    String providersPath = '',
   }) async {
     final params = {
       'path': path,
       'age-secret-key': ageSecretKey ?? '',
       'disabled-groups': disabledGroups,
       'snippet': snippet,
+      'count': count,
+      'providers-path': providersPath,
     };
     final res = await invoke<Result<dynamic>>(
       method: ActionMethod.getConfig,

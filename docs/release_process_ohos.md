@@ -35,8 +35,8 @@ bettbox-<version>-ohos-vc<versionCode>-<build>.hap.sha256
 ## 3. 发布前必须通过的检查（脚本自动执行）
 
 1. 产物含 `libapp.so` 且**不含** `kernel_blob.bin`（否则是 JIT 包，装到设备上一启动就退）。
-2. `geoip.metadb` / `GeoSite.dat` / `ASN.mmdb` 以**原文件或 `.gz`** 形式随包（缺失会让应用启动即退出）。
-3. release 构建下 `MaterialIcons-Regular.otf` 已被 tree-shake（约 29 KB；丢失会白胖约 1.5 MB）。
+2. `geoip.metadb` / `GeoSite.dat` / `ASN.mmdb` / `BundleMRS.7z` 以**原文件或 `.gz`** 形式随包（缺失会让应用启动即退出）。
+3. release 构建下 `MaterialIcons-Regular.otf` 已被 tree-shake（正常约 30–50 KB，超过 400 KB 视为异常）。
 4. HAP 内 `module.json` 的 `versionName` / `versionCode` 与 `pubspec.yaml` 一致。
 5. HAP 内**不含签名 Profile**（`developer-id` / `device-ids` / `"type":"debug"`）。
 6. 命名与校验文件符合第 2 节规则，且重新计算 SHA-256 与原文件一致。
@@ -44,17 +44,18 @@ bettbox-<version>-ohos-vc<versionCode>-<build>.hap.sha256
 ## 4. 发布步骤
 
 ```bash
-# ① 构建并本机验证（签名包只用于自己安装验证，不外发）
-python3 scripts/build_ohos.py --sign
-./.home/deveco.sh devecocli run --device <你的设备> --skip-build
+# ① 更新 CHANGELOG.md（遵循 Keep a Changelog 1.1.0 与 SemVer 2.0.0）及 .github/release_template_ohos.md
 
-# ② 生成对外交付件：未签名 HAP + 同名 .sha256 + 由模板渲染的 release note
+# ② 单次构建未签名 Release HAP（需含 APP_ENV=stable）
+python3 scripts/build_ohos.py
+
+# ③ 生成对外交付件：未签名 HAP + 同名 .sha256 + 由模板渲染的 release note
 python3 scripts/release_ohos.py
 
-# ③ 自查与发布
+# ④ 脱敏自查与发布
 python3 .home/sanitize_check.py          # 入库面零命中
 #   在 GitHub 创建 Release：tag 选 ohos-v<version>，
-#   正文粘贴 ② 生成的 release-note-ohos-v<version>.md，上传 ② 的两个文件
+#   正文粘贴 ③ 生成的 release-note-ohos-v<version>.md，上传 ③ 的两个文件
 ```
 
 ## 5. 分支与发布快照

@@ -66,14 +66,9 @@
         "name": "BettboxVpnAbility",
         "srcEntry": "./ets/vpnability/BettboxVpnAbility.ets",
         "type": "vpn",
-        // 不要配 extensionProcessMode：官方《VPN流程问题排查指南》《后台保活方案》均说明
-        // 「VPN 扩展进程是一个独立进程」，且该字段只对状态栏扩展生效。
-        // 真机实测（HarmonyOS 7.0.0 / API 26）：无论配 bundle 还是
-        // runWithMainProcess，扩展都跑在独立进程 com.appshub.bettbox:vpn，
-        // SELinux 域为 vpn_isolate_hap（主进程是 normal_hap）。
-        // 跨域访问主进程创建的 unix socket 会被拒（connect 返回 EACCES/-13），
-        // 所以 TUN fd 无法用「主进程建 socket + 扩展投递」的方式交接 ——
-        // 见 docs/harmonyos_audit_fixes.md 的 TUN fd 交接一节。
+        // release 构建下 VPN 扩展运行于独立的 vpn_isolate_hap SELinux 域，
+        // 不可配置 extensionProcessMode；扩展与主进程间通过带 SO_PEERCRED 校验的
+        // Linux 抽象命名空间 Unix socket（@bettbox_tun_<token>）交接 TUN fd。
         "description": "$string:EntryAbility_desc",
         "icon": "$media:icon",
         "label": "$string:EntryAbility_label"

@@ -208,8 +208,6 @@ class Service {
       {'enabled': enabled},
     );
   }
-
-  Future<bool?> resumeCore() => methodChannel.invokeMethod<bool>('resumeCore');
 }
 
 Service? get service =>

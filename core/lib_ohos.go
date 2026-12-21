@@ -8,16 +8,20 @@ import (
 	bridge "core/dart-bridge"
 	"core/platform"
 	"core/state"
+	"core/toolbox"
 	t "core/tun"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/process"
+	"github.com/metacubex/mihomo/component/profile/cachefile"
+	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/dns"
 	"github.com/metacubex/mihomo/listener/sing_tun"
 	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 	"golang.org/x/sync/semaphore"
 	"net"
 	"os"
@@ -129,6 +133,9 @@ func stopTunLocked() {
 	if handler != nil {
 		handler.close()
 	}
+	toolbox.FlushTrafficStats()
+	flushDelayStore(true)
+	cachefile.FlushPendingFakeIP()
 }
 
 func handleStopTun() {
@@ -235,9 +242,16 @@ func handleGetAndroidVpnOptions() string {
 
 func handleUpdateDns(value string) {
 	go func() {
+		defer func() {
+			_ = recover()
+		}()
 		log.Infoln("[DNS] updateDns %s", value)
-		dns.UpdateSystemDNS(strings.Split(value, ","))
-		dns.FlushCacheWithDefaultResolver()
+		var addrs []string
+		if value != "" {
+			addrs = strings.Split(value, ",")
+		}
+		dns.UpdateSystemDNS(addrs)
+		resolver.ResetConnection()
 	}()
 }
 
@@ -322,6 +336,36 @@ func setState(s *C.char) {
 func updateDns(s *C.char) {
 	dnsList := C.GoString(s)
 	handleUpdateDns(dnsList)
+}
+
+//export updateNetworkKey
+func updateNetworkKey(s *C.char) {
+	defer func() {
+		_ = recover()
+	}()
+	setNetworkKey(C.GoString(s))
+}
+
+//export networkChanged
+func networkChanged() {
+	defer func() {
+		_ = recover()
+	}()
+	handleNetworkChanged()
+}
+
+func handleNetworkChanged() {
+	if !isInit {
+		return
+	}
+	markDelayGrace()
+	if !state.CurrentState.VpnProps.QuickResponse {
+		return
+	}
+	log.Infoln("[APP] Network changed, resetting connections")
+	closeConnections()
+	closeIdleOutbounds(tunnel.Proxies(), tunnel.Providers())
+	resolver.ResetConnection()
 }
 
 var (

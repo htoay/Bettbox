@@ -927,10 +927,19 @@ extension _RendererHighlights on _CodeFieldRenderer {
     int firstVisibleLine,
     int lastVisibleLine,
   ) {
-    final highlights = controller.searchHighlights;
-    if (highlights.isEmpty) return;
-    final current = Paint()..color = const Color(0xFF01A2FF);
-    final other = Paint()..color = const Color.fromARGB(163, 72, 215, 255);
+    final offsets = controller.searchMatchOffsets;
+    final count = offsets.length >> 1;
+    if (count == 0) return;
+    final currentIndex = controller.currentSearchMatchIndex;
+    final dark =
+        ThemeData.estimateBrightnessForColor(
+          editorTheme['root']?.backgroundColor ?? Colors.white,
+        ) ==
+        Brightness.dark;
+    const amber = Color(0xFFFFB300);
+    final current = Paint()
+      ..color = amber.withValues(alpha: dark ? 0.40 : 0.50);
+    final other = Paint()..color = amber.withValues(alpha: dark ? 0.16 : 0.22);
     for (final line in _paintLines) {
       if (line < firstVisibleLine || line > lastVisibleLine) continue;
       final text = _lineText(line);
@@ -948,26 +957,28 @@ extension _RendererHighlights on _CodeFieldRenderer {
         return utf16;
       }
 
-      var low = 0, high = highlights.length;
+      var low = 0, high = count;
       while (low < high) {
         final mid = (low + high) >> 1;
-        if (highlights[mid].end <= shownStart) {
+        if (offsets[(mid << 1) + 1] <= shownStart) {
           low = mid + 1;
         } else {
           high = mid;
         }
       }
-      for (var i = low; i < highlights.length; i++) {
-        final highlight = highlights[i];
-        if (highlight.start >= shownEnd) break;
+      for (var i = low; i < count; i++) {
+        final base = i << 1;
+        final start = offsets[base];
+        if (start >= shownEnd) break;
+        final end = offsets[base + 1];
         _fillRange(
           canvas,
           origin,
           slice,
           paragraph,
-          column(max(highlight.start, shownStart)),
-          column(min(highlight.end, shownEnd)),
-          highlight.isCurrentMatch ? current : other,
+          column(max(start, shownStart)),
+          column(min(end, shownEnd)),
+          i == currentIndex ? current : other,
         );
       }
     }

@@ -2,13 +2,11 @@ package main
 
 import (
 	b "bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/netip"
 	"os"
@@ -21,7 +19,7 @@ import (
 	"github.com/metacubex/mihomo/adapter/inbound"
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
 	"github.com/metacubex/mihomo/adapter/provider"
-	"github.com/metacubex/mihomo/common/batch"
+	"github.com/metacubex/mihomo/common/utils"
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/component/mmdb"
@@ -38,13 +36,15 @@ import (
 	"github.com/metacubex/mihomo/tunnel"
 )
 
+const healthCheckStartHold = 5 * time.Second
+
 var (
 	currentConfig    *config.Config
 	currentRawConfig *config.RawConfig
 	version          = 0
 	isRunning        = false
 	runLock          sync.Mutex
-	mBatch, _        = batch.New[bool](context.Background(), batch.WithConcurrencyNum[bool](50))
+	asyncDelaySlots  = make(chan struct{}, 50)
 )
 
 func getExternalProvidersRaw() map[string]cp.Provider {
@@ -107,6 +107,22 @@ func sideUpdateExternalProvider(p cp.Provider, bytes []byte) error {
 	default:
 		return errors.New("not external provider")
 	}
+}
+
+func renewInboundListeners() {
+	if currentConfig == nil || currentRawConfig == nil || len(currentConfig.Listeners) == 0 {
+		return
+	}
+	listeners := make(map[string]constant.InboundListener, len(currentRawConfig.Listeners))
+	for _, mapping := range currentRawConfig.Listeners {
+		inbound, err := listener.ParseListener(mapping)
+		if err != nil {
+			log.Warnln("[APP] renew listener failed: %v", err)
+			continue
+		}
+		listeners[inbound.Name()] = inbound
+	}
+	currentConfig.Listeners = listeners
 }
 
 func updateListeners() {
@@ -179,7 +195,12 @@ func readFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	return io.ReadAll(file)
+	var buf b.Buffer
+	if info, err := file.Stat(); err == nil && info.Mode().IsRegular() && info.Size() < 1<<30 {
+		buf.Grow(int(info.Size()) + b.MinRead)
+	}
+	_, err = buf.ReadFrom(file)
+	return buf.Bytes(), err
 }
 
 func updateConfig(params *UpdateParams) {
@@ -193,6 +214,9 @@ func updateConfig(params *UpdateParams) {
 	wasDebug := general.LogLevel == log.DEBUG
 	if params.MixedPort != nil {
 		general.MixedPort = *params.MixedPort
+	}
+	if params.AllowLan != nil {
+		general.AllowLan = *params.AllowLan
 	}
 	if params.Sniffing != nil {
 		general.Sniffing = *params.Sniffing
@@ -211,8 +235,12 @@ func updateConfig(params *UpdateParams) {
 		dialer.DefaultInterface.Store(general.Interface)
 	}
 	if params.UnifiedDelay != nil {
+		changed := general.UnifiedDelay != *params.UnifiedDelay
 		general.UnifiedDelay = *params.UnifiedDelay
 		adapter.UnifiedDelay.Store(general.UnifiedDelay)
+		if changed {
+			scheduleSmartPick()
+		}
 	}
 	if params.Mode != nil {
 		general.Mode = *params.Mode
@@ -484,6 +512,7 @@ func prepareSetup(params *SetupParams) (*preparedSetup, error) {
 	}
 
 	tunInet6 := prepareRawTunIPv6(rawCfg)
+	utils.ClearRegexpCache()
 	cfg, err := config.ParseRawConfig(rawCfg)
 	if err != nil {
 		return nil, err
@@ -502,8 +531,9 @@ func setupConfig(params *SetupParams) (global string, err error) {
 		}
 	}()
 	cancelDelayBatches()
+	beginDelayReload()
 
-	constant.DefaultTestURL = params.TestURL
+	constant.SetDefaultTestURL(params.TestURL)
 
 	prepareStart := time.Now()
 	prepared, err := prepareSetup(params)
@@ -520,11 +550,16 @@ func setupConfig(params *SetupParams) (global string, err error) {
 	geoDataLock.Unlock()
 	currentTunInet6 = prepared.tunInet6
 	rememberGroupNows(nil)
+	invalidateSmartPick()
+	if !isRunning {
+		provider.HoldHealthChecks(healthCheckStartHold)
+	}
 	hub.ApplyConfig(currentConfig)
 	closeIdleOutbounds(oldProxies, oldProviders)
 	closeStaleWireGuards(oldProxies, oldProviders)
 	resetGroupShapes()
 	resetDelayState()
+	setDelayScope(params.ProfilePath)
 	selectedMap := params.SelectedMap
 	if prepared.global != "" {
 		selectedMap = make(map[string]string, len(params.SelectedMap)+1)
@@ -532,6 +567,7 @@ func setupConfig(params *SetupParams) (global string, err error) {
 		selectedMap["GLOBAL"] = prepared.global
 	}
 	patchSelectGroup(selectedMap)
+	scheduleSmartPick()
 	updateListeners()
 	storeAutoOverlays(params.Patch)
 	if isRunning {

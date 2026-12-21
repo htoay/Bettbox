@@ -44,6 +44,7 @@ _AppSettingProps _$AppSettingPropsFromJson(
   flushDnsOnNetworkChange: json['flushDnsOnNetworkChange'] as bool? ?? false,
   logAiSearch: json['logAiSearch'] as bool? ?? true,
   testUrl: json['testUrl'] as String? ?? defaultTestUrl,
+  overrideTestUrl: json['overrideTestUrl'] as bool? ?? false,
   showStartSwitch: json['showStartSwitch'] as bool? ?? true,
   startSwitchStyle:
       $enumDecodeNullable(
@@ -165,6 +166,7 @@ Map<String, dynamic> _$AppSettingPropsToJson(_AppSettingProps instance) =>
       'flushDnsOnNetworkChange': instance.flushDnsOnNetworkChange,
       'logAiSearch': instance.logAiSearch,
       'testUrl': instance.testUrl,
+      'overrideTestUrl': instance.overrideTestUrl,
       'showStartSwitch': instance.showStartSwitch,
       'startSwitchStyle': _$StartSwitchStyleEnumMap[instance.startSwitchStyle]!,
       'startSwitchOnLabel': instance.startSwitchOnLabel,
@@ -547,6 +549,21 @@ _ProxiesStyle _$ProxiesStyleFromJson(Map<String, dynamic> json) =>
             json['delayAnimation'],
           ) ??
           DelayAnimationType.pulse,
+      delayChartMode:
+          $enumDecodeNullable(
+            _$DelayChartModeEnumMap,
+            json['delayChartMode'],
+          ) ??
+          DelayChartMode.scatter,
+      delayStability: json['delayStability'] as bool? ?? false,
+      smartTakeover: json['smartTakeover'] as bool? ?? false,
+      smartNetwork: json['smartNetwork'] as bool? ?? true,
+      smartSensitivity:
+          $enumDecodeNullable(
+            _$SmartSensitivityEnumMap,
+            json['smartSensitivity'],
+          ) ??
+          SmartSensitivity.balanced,
       syncDelayAnimation: json['syncDelayAnimation'] as bool? ?? true,
       iconMap:
           (json['iconMap'] as Map<String, dynamic>?)?.map(
@@ -570,6 +587,11 @@ Map<String, dynamic> _$ProxiesStyleToJson(_ProxiesStyle instance) =>
       'iconStyle': _$ProxiesIconStyleEnumMap[instance.iconStyle]!,
       'cardType': _$ProxyCardTypeEnumMap[instance.cardType]!,
       'delayAnimation': _$DelayAnimationTypeEnumMap[instance.delayAnimation]!,
+      'delayChartMode': _$DelayChartModeEnumMap[instance.delayChartMode]!,
+      'delayStability': instance.delayStability,
+      'smartTakeover': instance.smartTakeover,
+      'smartNetwork': instance.smartNetwork,
+      'smartSensitivity': _$SmartSensitivityEnumMap[instance.smartSensitivity]!,
       'syncDelayAnimation': instance.syncDelayAnimation,
       'iconMap': instance.iconMap,
       'concurrencyLimit': instance.concurrencyLimit,
@@ -584,6 +606,7 @@ const _$ProxiesTypeEnumMap = {ProxiesType.tab: 'tab', ProxiesType.list: 'list'};
 const _$ProxiesSortTypeEnumMap = {
   ProxiesSortType.none: 'none',
   ProxiesSortType.delay: 'delay',
+  ProxiesSortType.stability: 'stability',
   ProxiesSortType.name: 'name',
 };
 
@@ -637,6 +660,17 @@ const _$DelayAnimationTypeEnumMap = {
   DelayAnimationType.squareCircle: 'squareCircle',
   DelayAnimationType.wanderingCubes: 'wanderingCubes',
   DelayAnimationType.waveSpinner: 'waveSpinner',
+};
+
+const _$DelayChartModeEnumMap = {
+  DelayChartMode.bars: 'bars',
+  DelayChartMode.scatter: 'scatter',
+};
+
+const _$SmartSensitivityEnumMap = {
+  SmartSensitivity.lazy: 'lazy',
+  SmartSensitivity.balanced: 'balanced',
+  SmartSensitivity.active: 'active',
 };
 
 _TextScale _$TextScaleFromJson(Map<String, dynamic> json) => _TextScale(
@@ -776,7 +810,7 @@ _ThemeProps _$ThemePropsFromJson(Map<String, dynamic> json) => _ThemeProps(
         json['actionStyle'],
         unknownValue: ActionStyle.plain,
       ) ??
-      ActionStyle.plain,
+      ActionStyle.capsule,
 );
 
 Map<String, dynamic> _$ThemePropsToJson(_ThemeProps instance) =>

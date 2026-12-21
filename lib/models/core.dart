@@ -25,13 +25,9 @@ abstract mixin class AppMessageListener {
   void onLocalPing(LocalPingState state) {}
 
   void onTraceroute(TracerouteState state) {}
-}
 
-// abstract mixin class ServiceMessageListener {
-//   onProtect(Fd fd) {}
-//
-//   onProcess(ProcessData process) {}
-// }
+  void onTunForwarding(String interfaceName) {}
+}
 
 @freezed
 abstract class SetupParams with _$SetupParams {
@@ -94,6 +90,13 @@ abstract class CoreState with _$CoreState {
     @JsonKey(name: 'current-profile-name') required String currentProfileName,
     @JsonKey(name: 'bypass-domain') @Default([]) List<String> bypassDomain,
     @JsonKey(name: 'traffic-stats') required TrafficStatsOptions trafficStats,
+    @JsonKey(name: 'delay-history') @Default(false) bool delayHistory,
+    @JsonKey(name: 'smart-pick') @Default(false) bool smartPick,
+    @JsonKey(name: 'smart-network') @Default(false) bool smartNetwork,
+    @JsonKey(name: 'smart-sensitivity')
+    @Default(SmartSensitivity.balanced)
+    SmartSensitivity smartSensitivity,
+    @JsonKey(name: 'network-key') @Default('') String networkKey,
   }) = _CoreState;
 
   factory CoreState.fromJson(Map<String, Object?> json) =>
@@ -187,27 +190,6 @@ abstract class Now with _$Now {
 
   factory Now.fromJson(Map<String, Object?> json) => _$NowFromJson(json);
 }
-
-// @freezed
-// class ProcessData with _$ProcessData {
-//   const factory ProcessData({
-//     required String id,
-//     required Metadata metadata,
-//   }) = _ProcessData;
-//
-//   factory ProcessData.fromJson(Map<String, Object?> json) =>
-//       _$ProcessDataFromJson(json);
-// }
-//
-// @freezed
-// class Fd with _$Fd {
-//   const factory Fd({
-//     required String id,
-//     required int value,
-//   }) = _Fd;
-//
-//   factory Fd.fromJson(Map<String, Object?> json) => _$FdFromJson(json);
-// }
 
 @freezed
 abstract class ProviderSubscriptionInfo with _$ProviderSubscriptionInfo {

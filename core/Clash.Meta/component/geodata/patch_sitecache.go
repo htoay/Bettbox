@@ -8,11 +8,16 @@ import (
 	"strings"
 
 	"github.com/metacubex/mihomo/component/geodata/router"
+	"github.com/metacubex/mihomo/component/trie"
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/log"
 )
 
 const siteCacheDir = "geosite-cache"
+
+func init() {
+	router.OnFlatMatcherCorrupt = ClearGeoSiteCache
+}
 
 type siteCache struct {
 	name   string
@@ -77,6 +82,9 @@ func (c *siteCache) prune() {
 		return
 	}
 	for _, entry := range entries {
+		if trie.PruneFlatTempFile(c.dir, entry) {
+			continue
+		}
 		if !strings.HasPrefix(entry.Name(), c.prefix) {
 			_ = os.Remove(filepath.Join(c.dir, entry.Name()))
 		}

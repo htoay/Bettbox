@@ -36,7 +36,7 @@ class _CleanButtonState extends State<CleanButton>
   Future<void> _handle() async {
     final onClean = widget.onClean;
     if (onClean == null || _phase != _CleanPhase.idle) return;
-    if (system.isAndroid) unawaited(HapticFeedback.lightImpact());
+    if (system.isMobile) unawaited(HapticFeedback.lightImpact());
     setState(() => _phase = _CleanPhase.running);
     _spin.repeat();
     final minDuration = Future<void>.delayed(const Duration(milliseconds: 700));
@@ -53,7 +53,7 @@ class _CleanButtonState extends State<CleanButton>
     }
     globalState.showNotifier(message);
     if (!mounted) return;
-    if (system.isAndroid) unawaited(HapticFeedback.mediumImpact());
+    if (system.isMobile) unawaited(HapticFeedback.mediumImpact());
     _spin.stop();
     setState(() => _phase = _CleanPhase.done);
     _resetTimer = Timer(const Duration(milliseconds: 1500), () {

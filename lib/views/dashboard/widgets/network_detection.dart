@@ -55,6 +55,7 @@ class _NetworkDetectionState extends ConsumerState<NetworkDetection> {
             icon: detectionState.isIpMasked
                 ? Icons.check_circle_rounded
                 : Icons.security,
+            checked: detectionState.isIpMasked,
             label: appLocalizations.ipPrivacyProtection,
             onPressed: detectionState.toggleIpPrivacy,
           ),
@@ -62,6 +63,7 @@ class _NetworkDetectionState extends ConsumerState<NetworkDetection> {
             icon: ipRiskAlert
                 ? Icons.check_circle_rounded
                 : Icons.circle_outlined,
+            checked: ipRiskAlert,
             label: appLocalizations.ipRiskAlert,
             onPressed: () {
               ref
@@ -219,7 +221,7 @@ class _NetworkDetectionState extends ConsumerState<NetworkDetection> {
               ? Text(
                   state.errorMessage ?? 'timeout',
                   style: context.textTheme.bodyMedium
-                      ?.copyWith(color: Colors.red)
+                      ?.copyWith(color: context.colorScheme.error)
                       .adjustSize(1),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -402,7 +404,9 @@ class _NetworkDetectionState extends ConsumerState<NetworkDetection> {
                                   ? Text(
                                       state.errorMessage ?? 'timeout',
                                       style: context.textTheme.bodyMedium
-                                          ?.copyWith(color: Colors.red)
+                                          ?.copyWith(
+                                            color: context.colorScheme.error,
+                                          )
                                           .adjustSize(1),
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,

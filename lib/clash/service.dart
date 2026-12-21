@@ -166,6 +166,14 @@ class ClashService extends ClashHandlerInterface {
   }
 
   Future<void> _doRestart() async {
+    if (!_isDestroying && !_coreLost && socketCompleter.isCompleted) {
+      _isShuttingDownCore = true;
+      try {
+        await super.shutdown().catchError((_) => false);
+      } finally {
+        _isShuttingDownCore = false;
+      }
+    }
     isStarting = true;
     _isDestroying = false;
     _coreLost = false;
@@ -335,8 +343,10 @@ class ClashService extends ClashHandlerInterface {
   @override
   destroy() async {
     _isDestroying = true;
-    final server = await serverCompleter.future;
-    await server.close();
+    if (serverCompleter.isCompleted) {
+      final server = await serverCompleter.future;
+      await server.close();
+    }
     await _deleteSocketFile();
     return true;
   }
@@ -386,8 +396,11 @@ class ClashService extends ClashHandlerInterface {
     if (socketCompleter.isCompleted) {
       final lastSocket = await socketCompleter.future;
       _socket = null;
-      await lastSocket.close();
       socketCompleter = Completer();
+      try {
+        await lastSocket.close().timeout(const Duration(seconds: 1));
+      } catch (_) {}
+      lastSocket.destroy();
     }
   }
 
@@ -445,22 +458,6 @@ class ClashService extends ClashHandlerInterface {
     process?.kill();
     process = null;
     return true;
-  }
-
-  Future<bool> checkCoreHealth({
-    Duration timeout = const Duration(seconds: 2),
-  }) async {
-    if (_isDestroying || globalState.isExiting || isStarting) return false;
-    if (!socketCompleter.isCompleted) return false;
-    try {
-      final result = await invoke<bool>(
-        method: ActionMethod.getIsInit,
-        timeout: timeout,
-      );
-      return result == true;
-    } catch (_) {
-      return false;
-    }
   }
 
   @override

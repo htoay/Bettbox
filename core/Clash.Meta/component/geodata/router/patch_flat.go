@@ -4,11 +4,12 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
-	"path/filepath"
 	"runtime"
+	"sync/atomic"
 
 	"github.com/metacubex/mihomo/component/geodata/strmatcher"
 	"github.com/metacubex/mihomo/component/trie"
+	"github.com/metacubex/mihomo/log"
 )
 
 const (
@@ -18,15 +19,33 @@ const (
 
 var errInvalidFlatMatcher = errors.New("invalid flat geosite matcher")
 
+var OnFlatMatcherCorrupt func()
+
 type flatDomainMatcher struct {
 	succinctDomainMatcher
 	release func()
+	path    string
+	broken  atomic.Bool
 }
 
-func (m *flatDomainMatcher) ApplyDomain(domain string) bool {
-	matched := m.succinctDomainMatcher.ApplyDomain(domain)
+func (m *flatDomainMatcher) ApplyDomain(domain string) (matched bool) {
+	if m.broken.Load() {
+		return false
+	}
+	defer m.recoverCorrupt()
+	matched = m.succinctDomainMatcher.ApplyDomain(domain)
 	runtime.KeepAlive(m)
-	return matched
+	return
+}
+
+func (m *flatDomainMatcher) recoverCorrupt() {
+	if r := recover(); r != nil && m.broken.CompareAndSwap(false, true) {
+		log.Warnln("[GeoSite] cache %s is corrupted: %v", m.path, r)
+		_ = os.Remove(m.path)
+		if hook := OnFlatMatcherCorrupt; hook != nil {
+			hook()
+		}
+	}
 }
 
 func WriteFlatMatcher(path string, name string, matcher DomainMatcher, domains []*Domain) error {
@@ -49,30 +68,11 @@ func WriteFlatMatcher(path string, name string, matcher DomainMatcher, domains [
 		buf = append(buf, d.Value...)
 	}
 	binary.LittleEndian.PutUint64(buf[16:], uint64(len(buf)))
-
-	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
-	if err != nil {
-		return err
-	}
-	tmp := file.Name()
-	_, err = file.Write(buf)
-	if err == nil {
-		err = file.Sync()
-	}
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return trie.WriteFlatFileAtomic(path, buf)
 }
 
 func OpenFlatMatcher(path string, name string) (DomainMatcher, error) {
-	data, release, err := mapFlatFile(path)
+	data, release, err := trie.MapFlatFile(path, flatHeaderSize)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +83,7 @@ func OpenFlatMatcher(path string, name string) (DomainMatcher, error) {
 		}
 		return nil, err
 	}
+	m.path = path
 	if release != nil {
 		m.release = release
 		runtime.SetFinalizer(m, func(m *flatDomainMatcher) {

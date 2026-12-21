@@ -304,6 +304,15 @@ func needLookupIP(metadata *C.Metadata) bool {
 	return resolver.MappingEnabled() && metadata.Host == "" && metadata.DstIP.IsValid()
 }
 
+func precheckMetadata(metadata *C.Metadata) error {
+	if needLookupIP(metadata) && resolver.IsFakeIP(metadata.DstIP) {
+		if _, exist := resolver.FindHostByIP(metadata.DstIP); !exist {
+			return fmt.Errorf("fake DNS record %s missing", metadata.DstIP)
+		}
+	}
+	return nil
+}
+
 func preHandleMetadata(metadata *C.Metadata) error {
 	// preprocess enhanced-mode metadata
 	if needLookupIP(metadata) {
@@ -449,14 +458,16 @@ func handleUDPConn(packet C.PacketAdapter) {
 	}
 	fixMetadata(metadata) // fix some metadata not set via metadata.SetRemoteAddr or metadata.SetRemoteAddress
 
-	if err := preHandleMetadata(metadata.Clone()); err != nil { // precheck without modify metadata
+	if err := precheckMetadata(metadata); err != nil { // precheck without modify metadata
 		packet.Drop()
 		log.Debugln("[Metadata PreHandle] error: %s", err)
 		return
 	}
 
 	if shouldRejectIPv6UDP(metadata) {
-		log.Debugln("[UDP] reject IPv6 packet to %s while IPv6 is disabled", metadata.DstIP)
+		if log.Level() == log.DEBUG {
+			log.Debugln("[UDP] reject IPv6 packet to %s while IPv6 is disabled", metadata.DstIP)
+		}
 		rejectIPv6UDP(packet)
 		return
 	}
@@ -544,8 +555,11 @@ func handleTCPConn(connCtx C.ConnContext) {
 		return
 	}
 
+	handedOff := false
 	defer func(conn net.Conn) {
-		_ = conn.Close()
+		if !handedOff {
+			_ = conn.Close()
+		}
 	}(connCtx.Conn())
 
 	metadata := connCtx.Metadata()
@@ -653,13 +667,19 @@ func handleTCPConn(connCtx C.ConnContext) {
 
 	remoteConn = statistic.NewTCPTracker(remoteConn, statistic.DefaultManager, metadata, rule, int64(peekLen), 0, true)
 	defer func(remoteConn C.Conn) {
-		_ = remoteConn.Close()
+		if !handedOff {
+			_ = remoteConn.Close()
+		}
 	}(remoteConn)
 
 	_ = conn.SetReadDeadline(time.Now()) // stop unfinished peek
 	peekMutex.Lock()
 	defer peekMutex.Unlock()
 	_ = conn.SetReadDeadline(time.Time{}) // reset
+	if metadata.Type == C.TUN && N.RelayAsync(conn, remoteConn) {
+		handedOff = true
+		return
+	}
 	handleSocket(conn, remoteConn)
 }
 

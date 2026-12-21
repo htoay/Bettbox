@@ -2,6 +2,8 @@ import 'package:bett_box/common/common.dart';
 import 'package:bett_box/state.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'builder.dart';
+
 class SegmentOption<T> {
   final T value;
   final String label;
@@ -34,6 +36,7 @@ class SegmentButton extends StatelessWidget {
   final bool first;
   final bool last;
   final double? height;
+  final bool dense;
 
   const SegmentButton({
     super.key,
@@ -48,6 +51,7 @@ class SegmentButton extends StatelessWidget {
     this.first = true,
     this.last = true,
     this.height = defaultHeight,
+    this.dense = false,
   });
 
   @override
@@ -68,37 +72,39 @@ class SegmentButton extends StatelessWidget {
           right: selected || last ? full : inner,
         ),
       );
-      return Focus(
-        child: Builder(
-          builder: (context) {
-            final isFocused =
-                globalState.isAndroidTV && Focus.of(context).hasFocus;
-            final button = Opacity(
-              opacity: faded && !selected ? 0.5 : 1,
-              child: AnimatedContainer(
-                duration: midDuration,
-                curve: Curves.easeOutCubic,
-                height: height,
-                decoration: ShapeDecoration(
-                  color: selected
-                      ? accent.withValues(alpha: isLight ? 0.12 : 0.20)
-                      : colorScheme.onSurface.withValues(
-                          alpha: isLight ? 0.04 : 0.06,
-                        ),
-                  shape: shape.copyWith(
-                    side: isFocused
-                        ? BorderSide(color: accent, width: 2)
-                        : BorderSide.none,
-                  ),
+      return FocusStateBuilder(
+        builder: (context, focused) {
+          final isFocused = globalState.isAndroidTV && focused;
+          final button = Opacity(
+            opacity: faded && !selected ? 0.5 : 1,
+            child: AnimatedContainer(
+              duration: midDuration,
+              curve: Curves.easeOutCubic,
+              height: height,
+              decoration: ShapeDecoration(
+                color: selected
+                    ? accent.withValues(alpha: isLight ? 0.12 : 0.20)
+                    : colorScheme.onSurface.withValues(
+                        alpha: isLight ? 0.04 : 0.06,
+                      ),
+                shape: shape.copyWith(
+                  side: isFocused
+                      ? BorderSide(color: accent, width: 2)
+                      : BorderSide.none,
                 ),
-                child: Material(
-                  color: Colors.transparent,
-                  shape: shape,
-                  clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: onTap,
+              ),
+              child: Material(
+                color: Colors.transparent,
+                shape: shape,
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onTap,
+                  child: Semantics(
+                    selected: selected,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: dense ? 10 : 14,
+                      ),
                       child: IconTheme.merge(
                         data: IconThemeData(color: foreground, size: 16),
                         child: Row(
@@ -112,12 +118,16 @@ class SegmentButton extends StatelessWidget {
                                 label,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: context.textTheme.bodyMedium?.copyWith(
-                                  color: foreground,
-                                  fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
-                                ),
+                                style:
+                                    (dense
+                                            ? context.textTheme.labelMedium
+                                            : context.textTheme.bodyMedium)
+                                        ?.copyWith(
+                                          color: foreground,
+                                          fontWeight: selected
+                                              ? FontWeight.w600
+                                              : FontWeight.w500,
+                                        ),
                               ),
                             ),
                             ?trailing,
@@ -128,11 +138,11 @@ class SegmentButton extends StatelessWidget {
                   ),
                 ),
               ),
-            );
-            if (tooltip == null) return button;
-            return Tooltip(message: tooltip, child: button);
-          },
-        ),
+            ),
+          );
+          if (tooltip == null) return button;
+          return Tooltip(message: tooltip, child: button);
+        },
       );
     }
 
@@ -153,6 +163,7 @@ class SegmentButtonGroup<T> extends StatelessWidget {
   final double? maxWidth;
   final bool expand;
   final bool enabled;
+  final bool dense;
   final AlignmentGeometry alignment;
 
   const SegmentButtonGroup({
@@ -164,6 +175,7 @@ class SegmentButtonGroup<T> extends StatelessWidget {
     this.maxWidth,
     this.expand = true,
     this.enabled = true,
+    this.dense = false,
     this.alignment = Alignment.centerLeft,
   });
 
@@ -184,6 +196,7 @@ class SegmentButtonGroup<T> extends StatelessWidget {
         tooltip: option.tooltip,
         first: i == 0,
         last: i == options.length - 1,
+        dense: dense,
       );
       return expand ? Expanded(child: item) : item;
     }

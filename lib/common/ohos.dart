@@ -53,13 +53,14 @@ class Ohos {
     try {
       // 原生 StatusBarTray 的契约是 { groups: [...] }，此前直接下发数组，
       // 导致 spec.groups 为 undefined、菜单重建每次抛错（托盘菜单永不更新）
-      await app.updateTrayMenu(jsonEncode({'groups': _buildMenuSpec(state)}));
+      final groups = await _buildMenuSpec(state);
+      await app.updateTrayMenu(jsonEncode({'groups': groups}));
     } catch (e) {
       commonPrint.log('Update tray menu error: $e');
     }
   }
 
-  List<Map<String, Object?>> _buildMenuSpec(TrayState state) {
+  Future<List<Map<String, Object?>>> _buildMenuSpec(TrayState state) async {
     final groups = <Map<String, Object?>>[];
 
     groups.add({
@@ -88,7 +89,7 @@ class Ohos {
     if (state.trayEnhancement) {
       for (final group in state.groups.take(_maxGroups)) {
         groups.add({
-          'items': [_buildGroupItem(state, group)],
+          'items': [await _buildGroupItem(state, group)],
         });
       }
     }
@@ -107,11 +108,15 @@ class Ohos {
     return groups;
   }
 
-  Map<String, Object?> _buildGroupItem(TrayState state, Group group) {
+  Future<Map<String, Object?>> _buildGroupItem(
+    TrayState state,
+    Group group,
+  ) async {
     final appController = globalState.appController;
-    final proxies = appController.getSortProxies(
+    final proxies = await appController.getSortProxies(
       proxies: group.all,
       sortType: globalState.config.proxiesStyle.sortType,
+      groupName: group.name,
       testUrl: group.testUrl,
     );
     final selectedName = group.getCurrentSelectedName(

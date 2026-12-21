@@ -294,6 +294,14 @@ abstract class FileInfo with _$FileInfo {
       _FileInfo;
 }
 
+extension NetworkInfoExt on NetworkInfo {
+  String get networkKey {
+    if (gateway.isNotEmpty) return 'gw:$gateway';
+    final servers = [...dns]..sort();
+    return servers.isEmpty ? '' : 'dns:${servers.join(',')}';
+  }
+}
+
 extension FileInfoExt on FileInfo {
   String get desc =>
       '${TrafficValue(value: size).show}  ·  ${lastModified.lastUpdateTimeDesc}';
@@ -1185,6 +1193,8 @@ class PopupMenuItemData {
     this.onPressed,
     this.trailing,
     this.children,
+    this.checked,
+    this.exclusive = false,
   });
 
   final String label;
@@ -1192,6 +1202,8 @@ class PopupMenuItemData {
   final IconData? icon;
   final Widget? trailing;
   final List<PopupMenuItemData>? children;
+  final bool? checked;
+  final bool exclusive;
 }
 
 @freezed

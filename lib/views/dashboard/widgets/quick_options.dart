@@ -32,7 +32,11 @@ void showOutboundModeSheet(BuildContext context) {
                         Mode.global => Icons.language_rounded,
                         Mode.direct => Icons.east_rounded,
                       }),
-                      title: Text(Intl.message(item.name)),
+                      title: Semantics(
+                        checked: item == currentMode,
+                        inMutuallyExclusiveGroup: true,
+                        child: Text(Intl.message(item.name)),
+                      ),
                       trailing: item == currentMode
                           ? AppIcon(
                               Icons.check_rounded,
@@ -75,9 +79,8 @@ void showTunSheet(BuildContext context) {
           generateSection(
             items: [
               if (system.isDesktop) const TUNItem(),
-              // 鸿蒙与 iOS 同为移动端 VPN 实现，不展示桌面路由语义的 Strict Route
-              if (system.isDesktop) const StrictRouteItem(),
               if (system.isDesktop) const DnsHijackItem(),
+              if (system.isWindows || system.isLinux) const StrictRouteItem(),
               const IcmpForwardingItem(),
               if (system.isDesktop) const NetworkInterfaceItem(),
               if (AppIdentity.isStandard) const TunStackItem(),
@@ -102,7 +105,7 @@ void showVpnSheet(BuildContext context) {
           generateSection(
             items: [
               const VPNItem(),
-              if (system.isDesktop) const StrictRouteItem(),
+              if (system.isWindows || system.isLinux) const StrictRouteItem(),
               const IcmpForwardingItem(),
               if (AppIdentity.isStandard) const TunStackItem(),
             ],

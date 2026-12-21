@@ -123,10 +123,12 @@ class CommonCard extends StatelessWidget {
     this.clipBehavior = Clip.antiAlias,
     this.elevated = true,
     this.subtle = false,
-  }) : isSelected = isSelected ?? false;
+  }) : isSelected = isSelected ?? false,
+       _selectable = isSelected != null;
 
   final bool enterAnimated;
   final bool isSelected;
+  final bool _selectable;
   final void Function()? onPressed;
   final void Function()? onLongPress;
   final Widget? selectWidget;
@@ -147,11 +149,13 @@ class CommonCard extends StatelessWidget {
     final hoverColor = isSelected
         ? colorScheme.primary.opacity80
         : colorScheme.primary.opacity60;
+    final width = isSelected ? 1.125 : 1.0;
     if (states.contains(WidgetState.hovered) ||
         states.contains(WidgetState.focused) ||
         states.contains(WidgetState.pressed)) {
       return BorderSide(
         color: hoverColor,
+        width: width,
         strokeAlign: BorderSide.strokeAlignInside,
       );
     }
@@ -169,6 +173,7 @@ class CommonCard extends StatelessWidget {
       color: isSelected
           ? colorScheme.primary
           : colorScheme.outlineVariant.withValues(alpha: alpha),
+      width: width,
       strokeAlign: BorderSide.strokeAlignInside,
     );
   }
@@ -176,9 +181,12 @@ class CommonCard extends StatelessWidget {
   Color getBackgroundColor(BuildContext context, Set<WidgetState> states) {
     final colorScheme = context.colorScheme;
     final base = isSelected
-        ? (type == CommonCardType.filled
-              ? colorScheme.secondaryContainer.opacity80
-              : colorScheme.secondaryContainer)
+        ? Color.alphaBlend(
+            colorScheme.primary.withValues(
+              alpha: colorScheme.brightness == Brightness.light ? 0.125 : 0.16,
+            ),
+            colorScheme.cardColor,
+          )
         : colorScheme.cardColor;
     final tint = states.contains(WidgetState.pressed)
         ? 0.07
@@ -245,7 +253,9 @@ class CommonCard extends StatelessWidget {
               : MaterialTapTargetSize.shrinkWrap,
         ),
         onPressed: onPressed,
-        child: childWidget,
+        child: _selectable
+            ? Semantics(selected: isSelected, child: childWidget)
+            : childWidget,
       );
 
       final hasShadows =

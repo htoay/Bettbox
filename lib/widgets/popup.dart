@@ -5,6 +5,7 @@ import 'package:bett_box/models/common.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'text.dart';
+import 'wallpaper.dart';
 
 class CommonPopupRoute<T> extends PopupRoute<T> {
   final WidgetBuilder builder;
@@ -152,6 +153,7 @@ Future<void> showContextMenu(
   return Navigator.of(context, rootNavigator: true).push(
     _ContextMenuRoute(
       barrierLabel: utils.id,
+      wrap: WallpaperScope.capture(context),
       anchor: rect,
       items: items,
       header: header,
@@ -161,6 +163,7 @@ Future<void> showContextMenu(
 }
 
 class _ContextMenuRoute<T> extends PopupRoute<T> {
+  final Widget Function(Widget child) wrap;
   final Rect anchor;
   final List<PopupMenuItemData> items;
   final Widget? header;
@@ -168,6 +171,7 @@ class _ContextMenuRoute<T> extends PopupRoute<T> {
 
   _ContextMenuRoute({
     required this.barrierLabel,
+    required this.wrap,
     required this.anchor,
     required this.items,
     required this.header,
@@ -192,13 +196,15 @@ class _ContextMenuRoute<T> extends PopupRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
   ) {
-    return _CascadeMenu(
-      animation: animation,
-      duration: transitionDuration,
-      anchor: anchor,
-      items: items,
-      header: header,
-      maxWidth: maxWidth,
+    return wrap(
+      _CascadeMenu(
+        animation: animation,
+        duration: transitionDuration,
+        anchor: anchor,
+        items: items,
+        header: header,
+        maxWidth: maxWidth,
+      ),
     );
   }
 }
@@ -229,6 +235,7 @@ class _CascadeMenuState extends State<_CascadeMenu> {
   final _menuKey = GlobalKey();
   PopupMenuItemData? _submenu;
   Rect? _submenuAnchor;
+  bool _forward = true;
 
   Rect? _settledRect(Rect? rect) {
     final box = _menuKey.currentContext?.findRenderObject();
@@ -239,9 +246,38 @@ class _CascadeMenuState extends State<_CascadeMenu> {
   void _handleSubmenu(PopupMenuItemData? item, Rect? anchor) {
     if (identical(item, _submenu)) return;
     setState(() {
+      _forward = item != null;
       _submenu = item;
       _submenuAnchor = item == null ? null : _settledRect(anchor);
     });
+  }
+
+  Widget _drillTransition(
+    Widget child,
+    Animation<double> animation,
+    Key? currentKey,
+  ) {
+    final incoming = child.key == currentKey;
+    final shift = (_forward == incoming) ? 0.15 : -0.15;
+    return FadeTransition(
+      opacity: animation.drive(
+        CurveTween(
+          curve: incoming
+              ? const Interval(0.4, 1, curve: Curves.easeOut)
+              : const Interval(0.6, 1, curve: Curves.easeIn),
+        ),
+      ),
+      child: SlideTransition(
+        position: animation.drive(
+          Tween(begin: Offset(shift, 0), end: Offset.zero).chain(
+            CurveTween(
+              curve: incoming ? Curves.easeOutCubic : Curves.easeInCubic,
+            ),
+          ),
+        ),
+        child: child,
+      ),
+    );
   }
 
   Widget _buildBackHeader(PopupMenuItemData item) {
@@ -304,6 +340,7 @@ class _CascadeMenuState extends State<_CascadeMenu> {
             onSubmenu: _handleSubmenu,
           );
     final submenuAnchor = _submenuAnchor;
+    final alignment = Alignment(_placement.alignment.x, -1);
     return Stack(
       children: [
         Positioned.fill(
@@ -322,17 +359,32 @@ class _CascadeMenuState extends State<_CascadeMenu> {
                 key: _menuKey,
                 context,
                 AnimatedSize(
-                  duration: const Duration(milliseconds: 180),
+                  duration: _drillDuration,
                   curve: Curves.easeOutCubic,
-                  alignment: _placement.alignment,
+                  alignment: alignment,
                   clipBehavior: Clip.none,
                   child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 120),
-                    switchInCurve: Curves.easeOut,
-                    switchOutCurve: Curves.easeIn,
-                    layoutBuilder: (current, previous) => Stack(
-                      alignment: Alignment.topLeft,
-                      children: [...previous, ?current],
+                    duration: _drillDuration,
+                    transitionBuilder: (child, animation) =>
+                        _drillTransition(child, animation, menu.key),
+                    layoutBuilder: (current, previous) => LayoutBuilder(
+                      builder: (_, constraints) => Stack(
+                        alignment: alignment,
+                        clipBehavior: Clip.none,
+                        children: [
+                          for (final child in previous)
+                            Positioned(
+                              top: 0,
+                              left: alignment.x < 0 ? 0 : null,
+                              right: alignment.x < 0 ? null : 0,
+                              child: ConstrainedBox(
+                                constraints: constraints.loosen(),
+                                child: child,
+                              ),
+                            ),
+                          ?current,
+                        ],
+                      ),
                     ),
                     child: menu,
                   ),
@@ -381,6 +433,7 @@ class _MenuPlacement {
 }
 
 const _menuMargin = 8.0;
+const _drillDuration = Duration(milliseconds: 240);
 const _menuMinHeight = 160.0;
 
 class _ContextMenuLayoutDelegate extends SingleChildLayoutDelegate {
@@ -541,10 +594,11 @@ class _CommonPopupBoxState extends State<CommonPopupBox> {
     _offset = offset;
     _updateOffset();
     _isOpen = true;
+    final wrap = WallpaperScope.capture(context);
     final route = _route = CommonPopupRoute(
       barrierLabel: utils.id,
       builder: (BuildContext context) {
-        return widget.popup;
+        return wrap(widget.popup);
       },
       offsetNotifier: _targetOffsetValueNotifier,
     );
@@ -721,65 +775,69 @@ class CommonPopupMenu extends StatelessWidget {
               : onPressed != null
               ? () => _select(context, onPressed)
               : null,
-          child: Container(
-            constraints: BoxConstraints(minWidth: minWidth),
-            decoration: active
-                ? ShapeDecoration(
-                    color: highlight,
-                    shape: RoundedSuperellipseBorder(
-                      borderRadius: BorderRadius.circular(20),
+          child: Semantics(
+            checked: item.checked,
+            inMutuallyExclusiveGroup: item.exclusive ? true : null,
+            child: Container(
+              constraints: BoxConstraints(minWidth: minWidth),
+              decoration: active
+                  ? ShapeDecoration(
+                      color: highlight,
+                      shape: RoundedSuperellipseBorder(
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                    )
+                  : null,
+              padding: EdgeInsets.only(
+                left: 14,
+                right: submenu || trailing != null ? 10 : 22,
+                top: minItemVerticalPadding,
+                bottom: minItemVerticalPadding,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.max,
+                children: [
+                  if (item.icon != null) ...[
+                    Icon(
+                      context.resolveIcon(item.icon!),
+                      size: fontSize + 5,
+                      color: iconColor,
                     ),
-                  )
-                : null,
-            padding: EdgeInsets.only(
-              left: 14,
-              right: submenu || trailing != null ? 10 : 22,
-              top: minItemVerticalPadding,
-              bottom: minItemVerticalPadding,
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.max,
-              children: [
-                if (item.icon != null) ...[
-                  Icon(
-                    context.resolveIcon(item.icon!),
-                    size: fontSize + 5,
-                    color: iconColor,
-                  ),
-                  const SizedBox(width: 14),
-                ],
-                if (submenu)
-                  Expanded(
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (trailing != null) ...[
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 140),
-                            child: label,
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(child: trailing),
-                        ] else
-                          Flexible(child: label),
-                      ],
+                    const SizedBox(width: 14),
+                  ],
+                  if (submenu)
+                    Expanded(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (trailing != null) ...[
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 140),
+                              child: label,
+                            ),
+                            const SizedBox(width: 8),
+                            Flexible(child: trailing),
+                          ] else
+                            Flexible(child: label),
+                        ],
+                      ),
+                    )
+                  else if (trailing != null) ...[
+                    Expanded(child: label),
+                    const SizedBox(width: 16),
+                    trailing,
+                  ] else
+                    Flexible(child: label),
+                  if (submenu) ...[
+                    const SizedBox(width: 4),
+                    AppIcon(
+                      Icons.chevron_right_rounded,
+                      size: fontSize + 5,
+                      color: colorScheme.onSurfaceVariant,
                     ),
-                  )
-                else if (trailing != null) ...[
-                  Expanded(child: label),
-                  const SizedBox(width: 16),
-                  trailing,
-                ] else
-                  Flexible(child: label),
-                if (submenu) ...[
-                  const SizedBox(width: 4),
-                  AppIcon(
-                    Icons.chevron_right_rounded,
-                    size: fontSize + 5,
-                    color: colorScheme.onSurfaceVariant,
-                  ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         );
@@ -824,6 +882,35 @@ class CommonPopupMenu extends StatelessWidget {
   static Widget surface(BuildContext context, Widget child, {Key? key}) {
     final colorScheme = context.colorScheme;
     final isLight = colorScheme.brightness == Brightness.light;
+    final opacity = WallpaperScope.patchOpacityOf(context);
+    if (opacity != null) {
+      final shape = RoundedSuperellipseBorder(
+        borderRadius: BorderRadius.circular(26),
+        side: WallpaperScope.borderSideOf(colorScheme),
+      );
+      return DecoratedBox(
+        key: key,
+        decoration: ShapeDecoration(
+          shape: shape,
+          shadows: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isLight ? 0.12 : 0.32),
+              blurRadius: 16,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: WallpaperPatch(
+          radius: 26,
+          child: Material(
+            color: colorScheme.cardColor.withValues(alpha: opacity),
+            clipBehavior: Clip.antiAlias,
+            shape: shape,
+            child: child,
+          ),
+        ),
+      );
+    }
     return Material(
       key: key,
       elevation: 8,

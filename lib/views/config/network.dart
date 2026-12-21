@@ -746,8 +746,7 @@ class NetworkListView extends ConsumerWidget {
         title: appLocalizations.options,
         items: [
           if (system.isDesktop) const TUNItem(),
-          // 鸿蒙与 iOS 同为移动端 VPN 实现，不展示桌面路由语义的 Strict Route
-          if (system.isDesktop) const StrictRouteItem(),
+          if (system.isWindows || system.isLinux) const StrictRouteItem(),
           const IcmpForwardingItem(),
           if (system.isDesktop) const DnsHijackItem(),
           const EndpointIndependentNatItem(),

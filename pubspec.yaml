@@ -1,7 +1,7 @@
 name: bett_box
 description: A multi-platform proxy client based on Mihomo, simple and easy to use, open-source and ad-free.
 publish_to: 'none'
-version: 1.20.4+2026120901
+version: 1.20.5+2026121801
 environment:
   # 上游要求 >=3.13.0，鸿蒙工具链（flutter_ohos）只有 Dart 3.12.2；
   # 下限取 3.12.0 —— 既要兼容工具链，也要启用 private-named-parameters 语言特性
