@@ -173,7 +173,7 @@ def build_go():
             'build',
             '-trimpath',
             '-buildmode=c-shared',
-            '-tags=with_gvisor,ohos',
+            '-tags=with_gvisor,ohos,cmfa',
             '-ldflags=-w -s -extldflags "-Wl,-z,max-page-size=16384"',
             f'-overlay={overlay}',
             '-o',

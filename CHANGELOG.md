@@ -8,6 +8,36 @@
 
 ## [未发布]
 
+## [1.20.6] - 2026-12-30
+
+### 新增
+
+- 同步上游 Bettbox v1.20.6（`95850991`，相对 v1.20.5 共 38 个提交），`versionName` 升至 `1.20.6`、`versionCode` 升至 `2026122401`。
+- 仪表盘新增大型流量统计卡片与 `INFO` 卡片实时计数，并将核心状态环形图替换为计数值。
+- 测速地址支持 HTTPS 链接切换开关；更新弹窗显示下载进度与延迟检查状态；扩展流量统计保留时长。
+- 代理 URI 转换器增强，补充节点导入失败原因提示；删除节点时同步清理关联路由规则。
+
+### 变更
+
+- 核心包结构重组：拆分为 `core/profile`、`core/overlay`、`core/platform` 等子包，重命名 `core/android_bridge.go` 并适配鸿蒙构建标签（`core/profile/patch_platform_*.go`）。
+- 鸿蒙核心构建参数新增 `cmfa` 标签（`-tags=with_gvisor,ohos,cmfa`）以延续原 `features.Android` 行为；`core/Clash.Meta/dns/system_common.go` 同步排除 `ohos`。
+- `core/tun/tun.go` 合入 `privateDnsTunnel` 包装器拦截指向 DNS 地址的 TCP 853 流量；`core/lib_ohos.go` 启动 TUN 时调用 `overlay.ResetAll` 与 `overlay.ActivateAuto`。
+- 合并仪表盘网络设置弹层为 `showNetworkSheet`（鸿蒙隐藏系统代理分区），设置页与网络页按分区重构。
+- 应用设置、其他设置与配置页列数逻辑同步适配 `system.isMobile`；进入后台时暂停核心非必要推送与轮询。
+- 默认 TUN 拥塞控制切换为 `bbr3`；升级 `sing`、`sing-mux`、`tfo-go`、`wazero`、`mipstack`、`sing-tun` 等依赖。
+
+### 移除
+
+- 同步上游移除独立的回环保护开关（改由 `privateDnsTunnel` 内置拦截）。
+
+### 修复
+
+- 修复重启后智能选路恢复、配置卡片拉伸与兼容模式备份恢复（恢复暂存目录迁至数据目录内）。
+- `dataTransfer` 长时任务接入系统代理实况窗进度心跳（`notificationId` 复用、60s 周期、`1..99` 循环），规避 10 分钟无进度更新取消；修复保活重申请预算未重置问题并在 `EntryAbility.onForeground` 补拉失效长时任务。
+- VPN 扩展事件增加 `sessionId` 会话关联并在 `vpnConnection.create` 遇 `2203002` 时销毁重试，消除重启期旧 `STOPPED` 事件竞态；`_restartCore` 扩展至 `system.isMobile` 补齐鸿蒙重启清理与 500ms 等待。
+- 新增 `BEARER_VPN` 系统网络接口监听与 `status` 交叉校验，调整 `Service._handleMethodCall` 事件派发顺序并支持 `syncVpnState` 双向同步，解决 VPN 静默掉线后的假连接；补接鸿蒙「网络变化时清空 DNS 缓存」开关调用。
+- 同步 `README.md` 与 `readme/README_ohos_en.md` 版本信息及构建号示例至 v1.20.6。
+
 ## [1.20.5] - 2026-12-21
 
 ### 新增
@@ -125,7 +155,8 @@
 - 修复鸿蒙上默认回退至 emoji 字体导致数字与中英混排空格过宽的问题（显式指定 `HarmonyOS Sans` 并引入 `SpaceFix.ttf` 字体回退）。
 - 对齐鸿蒙 vNIC MTU 取值范围 `[576, 1500]`；注入 Go CA 证书路径与 musl `dlopen` TLS 补丁。
 
-[未发布]: https://github.com/htoay/Bettbox/compare/ohos-v1.20.5...ohos-port
+[未发布]: https://github.com/htoay/Bettbox/compare/ohos-v1.20.6...ohos-port
+[1.20.6]: https://github.com/htoay/Bettbox/compare/ohos-v1.20.5...ohos-v1.20.6
 [1.20.5]: https://github.com/htoay/Bettbox/compare/ohos-v1.20.4...ohos-v1.20.5
 [1.20.4]: https://github.com/htoay/Bettbox/compare/ohos-v1.19.8...ohos-v1.20.4
 [1.19.8]: https://github.com/htoay/Bettbox/compare/ohos-v1.19.7...ohos-v1.19.8

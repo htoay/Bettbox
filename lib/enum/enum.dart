@@ -501,7 +501,11 @@ enum DashboardWidget {
       DashboardTileSize.tall,
       DashboardTileSize.large,
     ],
-    trafficUsage => const [DashboardTileSize.tall, DashboardTileSize.wide],
+    trafficUsage => const [
+      DashboardTileSize.tall,
+      DashboardTileSize.wide,
+      DashboardTileSize.large,
+    ],
     profileInfo => const [
       DashboardTileSize.wide,
       DashboardTileSize.large,
@@ -511,6 +515,7 @@ enum DashboardWidget {
     intranetIp ||
     memoryInfo ||
     connectionsCount ||
+    providersInfo ||
     toolboxShortcut ||
     startButton => const [
       DashboardTileSize.small,

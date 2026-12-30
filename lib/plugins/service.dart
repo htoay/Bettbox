@@ -27,18 +27,26 @@ class Service {
   factory Service() => _instance;
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {
-    if (call.method == 'runStateChanged') {
-      final state = call.arguments as String?;
-      if (state == 'STOP') {
-        globalState.startTime = null;
-        globalState.appState = globalState.appState.copyWith(runTime: null);
-      }
-    } else if (call.method == 'networkChanged' && system.isOhos) {
+    if (call.method == 'networkChanged' && system.isOhos) {
       // 物理网络变化：鸿蒙端没有 dnsChanged 事件，这里主动把新的系统 DNS 推给核心
       unawaited(pushSystemDns());
+      if (globalState.config.appSetting.flushDnsOnNetworkChange) {
+        unawaited(
+          clashCore.flushDnsCache().then<void>(
+            (_) {},
+            onError: (Object e) =>
+                commonPrint.debug('flushDnsCache ignored: $e'),
+          ),
+        );
+      }
     }
+    // 先派发回调再清空 startTime，避免 startup.dart 判断 `state == 'STOP' && globalState.isStart` 恒为 false
     for (final callback in _nativeEventCallbacks) {
       await callback(call.method, call.arguments);
+    }
+    if (call.method == 'runStateChanged' && call.arguments == 'STOP') {
+      globalState.startTime = null;
+      globalState.appState = globalState.appState.copyWith(runTime: null);
     }
   }
 

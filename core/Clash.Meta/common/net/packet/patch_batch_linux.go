@@ -121,10 +121,8 @@ func (c *enhanceUDPConn) WaitReadBatchFrom(dst []BatchPacket) (n int, put func()
 	if recvmmsgUnsupported.Load() || len(dst) == 1 {
 		return c.waitReadSingleBatch(dst)
 	}
-	if c.rawConn == nil {
-		c.rawConn, _ = c.UDPConn.SyscallConn()
-	}
-	if c.rawConn == nil {
+	rawConn := c.getRawConn()
+	if rawConn == nil {
 		return c.waitReadSingleBatch(dst)
 	}
 
@@ -134,7 +132,7 @@ func (c *enhanceUDPConn) WaitReadBatchFrom(dst []BatchPacket) (n int, put func()
 		readErr  error
 		fallback bool
 	)
-	err = c.rawConn.Read(func(fd uintptr) (done bool) {
+	err = rawConn.Read(func(fd uintptr) (done bool) {
 		state = udpBatchStatePool.Get().(*udpBatchState)
 		limit := len(state.msgs)
 		if len(dst) < limit {
@@ -169,7 +167,9 @@ func (c *enhanceUDPConn) WaitReadBatchFrom(dst []BatchPacket) (n int, put func()
 				return false
 			}
 			if errno == unix.ENOSYS || errno == unix.EPERM {
-				recvmmsgUnsupported.Store(true)
+				if errno == unix.ENOSYS {
+					recvmmsgUnsupported.Store(true)
+				}
 				fallback = true
 				return true
 			}

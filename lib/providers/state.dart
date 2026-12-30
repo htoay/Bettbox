@@ -905,7 +905,7 @@ int? getDelay(Ref ref, {required String proxyName, String? testUrl}) {
 @riverpod
 SelectedMap selectedMap(Ref ref) {
   final selectedMap = ref.watch(
-    currentProfileProvider.select((state) => state?.selectedMap ?? {}),
+    currentProfileProvider.select((state) => state?.selectedMap ?? const {}),
   );
   return selectedMap;
 }
@@ -913,7 +913,7 @@ SelectedMap selectedMap(Ref ref) {
 @riverpod
 Set<String> unfoldSet(Ref ref) {
   final unfoldSet = ref.watch(
-    currentProfileProvider.select((state) => state?.unfoldSet ?? {}),
+    currentProfileProvider.select((state) => state?.unfoldSet ?? const {}),
   );
   return unfoldSet;
 }
@@ -1022,12 +1022,19 @@ String? getProxyName(Ref ref, String groupName) {
 }
 
 @riverpod
+Map<String, Group> groupMap(Ref ref) {
+  final groups = ref.watch(groupsProvider);
+  return {for (final group in groups) group.name: group};
+}
+
+@riverpod
 String? getSelectedProxyName(Ref ref, String groupName) {
   final proxyName = ref.watch(getProxyNameProvider(groupName));
-  final group = ref.watch(
-    groupsProvider.select((state) => state.getGroup(groupName)),
+  return ref.watch(
+    groupMapProvider.select(
+      (map) => map[groupName]?.getCurrentSelectedName(proxyName ?? ''),
+    ),
   );
-  return group?.getCurrentSelectedName(proxyName ?? '');
 }
 
 @riverpod
@@ -1157,13 +1164,12 @@ bool currentProfileScriptActive(Ref ref) {
 ({
   String? a,
   String? b,
-  String? c,
-  bool d,
+  bool c,
+  String d,
   String e,
   String f,
   String g,
-  String h,
-  bool i,
+  bool h,
 })
 needSetup(Ref ref) {
   final profileId = ref.watch(currentProfileIdProvider);
@@ -1194,10 +1200,6 @@ needSetup(Ref ref) {
   final sharedRules = managed
       ? ref.watch(managedSettingProvider.select((state) => state.rules))
       : const <Rule>[];
-  final loopbackPorts =
-      ref.watch(vpnSettingProvider.select((state) => state.loopbackProtection))
-      ? ref.watch(patchClashConfigProvider.select((state) => state.listenPorts))
-      : null;
   final ipv6 = ref.watch(
     patchClashConfigProvider.select((state) => state.ipv6),
   );
@@ -1240,13 +1242,12 @@ needSetup(Ref ref) {
     b: sharedRules.isEmpty
         ? scriptDigest
         : '$scriptDigest:${[for (final rule in sharedRules) rule.value]}',
-    c: loopbackPorts,
-    d: ipv6,
-    e: interfaceName,
-    f: nodes,
-    g: hosts,
-    h: dns,
-    i: allowLan,
+    c: ipv6,
+    d: interfaceName,
+    e: nodes,
+    f: hosts,
+    g: dns,
+    h: allowLan,
   );
 }
 

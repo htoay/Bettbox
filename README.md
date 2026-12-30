@@ -4,12 +4,12 @@
 
 # Bettbox for HarmonyOS NEXT
 
-[![Upstream](https://img.shields.io/badge/Upstream-v1.20.5-blue)](https://github.com/appshubcc/Bettbox)
+[![Upstream](https://img.shields.io/badge/Upstream-v1.20.6-blue)](https://github.com/appshubcc/Bettbox)
 [![Platform](https://img.shields.io/badge/Platform-HarmonyOS%20NEXT%20%7C%20arm64--v8a-0A59F7)](#背景与特性)
 [![License](https://img.shields.io/badge/License-GPL--3.0-green)](LICENSE)
 [![Changelog](https://img.shields.io/badge/Changelog-Keep%20a%20Changelog%201.1.0-orange)](CHANGELOG.md)
 
-[appshubcc/Bettbox](https://github.com/appshubcc/Bettbox) 的非官方 **HarmonyOS NEXT / OpenHarmony（`arm64-v8a`）** 移植分支，当前同步至上游 **v1.20.5**。除鸿蒙平台适配外保持上游行为一致。
+[appshubcc/Bettbox](https://github.com/appshubcc/Bettbox) 的非官方 **HarmonyOS NEXT / OpenHarmony（`arm64-v8a`）** 移植分支，当前同步至上游 **v1.20.6**。除鸿蒙平台适配外保持上游行为一致。
 
 > [!WARNING]
 > **免责声明摘要**：本项目为社区维护的第三方移植分支，与上游作者、华为及任何服务提供商无关联或背书。
@@ -39,7 +39,7 @@
 | 延迟历史、健康度排行与智能选路 | ✅ 支持 | 延迟走势（最长 7 天）、健康度评分、智能切换灵敏度与简易智能接管 |
 | 网络工具箱与网页测速 | ✅ 支持 | IP 查询与风险检测、流量统计、Ping、路由跟踪、NAT、DNS、MRS、iPerf3、AGE 与 Speedtest |
 | 配置管理与脚本覆写 | ✅ 支持 | 多订阅合并、托管脚本、共享节点库、节点批量删除、Rust 脚本引擎（`libcode_forge.so` / rquickjs） |
-| 后台保活与异常退出恢复 | ✅ 支持 | 长时任务（数据传输 / 音频播放 / 计算任务）、取消自愈、看门狗兜底与异常退出配置恢复 |
+| 后台保活与异常退出恢复 | ✅ 支持 | 长时任务（数据传输实况窗心跳 / 音频播放 / 计算任务）、取消自愈、回前台补拉、看门狗兜底与异常退出配置恢复 |
 | 物理网络 DNS 下推与切网清缓存 | ✅ 支持 | 读取设备物理网络 DNS 下发至核心，提供网络变化时自动清理 DNS 缓存开关 |
 | 深链导入与原生扫码 | ✅ 支持 | 支持 `clash://install-config?url=...` 深链与原生 Scan Kit 扫码 |
 | 仪表盘网络信息与订阅用量 | ✅ 支持 | 原生 `getNetworkInfo` 展示网络类型/网关/DNS；支持单行用量样式与节点计数 |
@@ -91,7 +91,7 @@ python3 scripts/build_ohos.py                 # 构建未签名 Release HAP（�
 python3 scripts/build_ohos.py --debug         # 构建 Debug HAP（自动注入 extensionProcessMode）
 python3 scripts/build_ohos.py --app-env pre   # 构建预发布版本（显示 PRE 角标）
 python3 scripts/build_ohos.py --sign          # 使用 ohos/build-profile.json5 中已配置的本地签名材料签名
-python3 scripts/build_ohos.py --version-code 2026121801  # 临时指定构建号，构建后自动还原
+python3 scripts/build_ohos.py --version-code 2026122401  # 临时指定构建号，构建后自动还原
 ```
 
 默认产物位于 `build/ohos/hap/entry-default-unsigned.hap`。脚本会自动完成以下处理与校验：
@@ -142,7 +142,7 @@ python3 scripts/release_ohos.py
 
 - **抽象命名空间 socket 交接 TUN fd**：Release 构建下 VPN 扩展运行于隔离的 `vpn_isolate_hap` SELinux 域，连接主进程的文件型 Unix socket 会返回 `EACCES`。鸿蒙端改用带 `Random.secure()` 128 位随机令牌的 Linux 抽象命名空间 socket（`@bettbox_tun_<token>`），原生侧非阻塞 `connect + poll` 限时投递 `SCM_RIGHTS`，核心侧通过 `SO_PEERCRED` 严格校验对端 UID 与本进程一致。
 - **弹窗与生命周期适配**：显式为 `CommonDialog` 设置 `scrollable: false`（规避 `flutter_ohos` 默认 `scrollable: true` 导致自定义滚动弹窗不显示的问题）；`EntryAbility` 覆写 `onForeground`/`onBackground` 时调用 `super` 维持 Flutter 视图渲染。
-- **长时任务保活**：在 Stage 模型下由 `UIAbility` 统一申请长时任务，并在 VPN 启动前完成申请；监听取消事件以秒级重申请并辅以 30s 看门狗兜底。使用计算任务模式（`taskKeeping`）需配置 ACL 权限 `ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM`。
+- **长时任务保活与 VPN 状态同步**：在 Stage 模型下由 `UIAbility` 统一申请长时任务，并在 VPN 启动前完成申请；`dataTransfer` 模式复用任务返回的 `notificationId` 通过系统代理实况窗周期刷新进度（`1..99` 循环），避免 10 分钟无进度更新被取消；监听取消事件以秒级重申请（成功或回前台时重置预算），回前台自动补拉失效任务并辅以 30s 看门狗兜底；VPN 扩展事件带 `sessionId` 会话关联并监听 `BEARER_VPN` 接口状态以防止重启竞态与静默掉线假连接。使用计算任务模式（`taskKeeping`）需配置 ACL 权限 `ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM`。
 - **字体回退修复**：未开启内置字体时显式指定系统族名 `HarmonyOS Sans`，并在 `fontFamilyFallback` 首位引入 `assets/fonts/SpaceFix.ttf`（提供 `U+0020`），避免系统 emoji 字体接管 ASCII 数字与空格造成字距异常。
 - **核心与安全加固**：通过 Go 构建 overlay 注入鸿蒙系统 CA 路径与 musl `dlopen` TLS 补丁；核心系统 DNS 解析器使用 `atomic.Pointer` 防并发竞争；公共事件（CommonEvent）限定本应用包名，文件选择器与外链导入均执行路径穿越与协议白名单校验。
 - **单架构打包**：仅打包 `arm64-v8a`，剔除模拟器架构库以缩减体积。

@@ -420,32 +420,6 @@ class BatteryOptimizationItem extends StatelessWidget {
   }
 }
 
-class LoopbackProtectionItem extends ConsumerWidget {
-  const LoopbackProtectionItem({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final loopbackProtection = ref.watch(
-      vpnSettingProvider.select((state) => state.loopbackProtection),
-    );
-
-    return ListItem.switchItem(
-      title: Text(appLocalizations.loopbackProtection),
-      subtitle: Text(appLocalizations.loopbackProtectionDesc),
-      delegate: SwitchDelegate(
-        value: loopbackProtection,
-        onChanged: (bool value) {
-          ref
-              .read(vpnSettingProvider.notifier)
-              .updateState(
-                (state) => state.copyWith(loopbackProtection: value),
-              );
-        },
-      ),
-    );
-  }
-}
-
 class DisableQuicSection extends ConsumerWidget {
   const DisableQuicSection({super.key});
 
@@ -644,7 +618,7 @@ class TraySection extends ConsumerWidget {
           title: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(appLocalizations.trayEnhancement),
+              Flexible(child: Text(appLocalizations.trayEnhancement)),
               if (showClickBehaviorSetting) ...[
                 TitleSettingButton(
                   tooltip: appLocalizations.trayClickBehavior,
@@ -1042,30 +1016,43 @@ class _OtherSettingViewState extends State<OtherSettingView>
 
   @override
   Widget build(BuildContext context) {
-    final items = [
-      const SmartAutoStopSection(),
-      if (system.isAndroid) const DozeSuspendItem(),
-      if (system.isAndroid) const QuickResponseItem(),
-      if (system.isAndroid) const StoreFixItem(),
-      const LoopbackProtectionItem(),
-      // 鸿蒙专有入口：「网络变化时清空 DNS 缓存」的后端链路在鸿蒙本来可用
-      //（VpnPlugin 推 networkChanged → 清核心 DNS 缓存），但 Android 的开关藏在
-      // QuickResponseItem 的关联设置弹窗里（那是省电态快捷设置，鸿蒙没有），
-      // 导致该功能在鸿蒙永远打不开 —— 这里单独给一项。
-      if (system.isOhos) const FlushDnsOnNetworkChangeItem(),
-      const DisableQuicSection(),
-      if (system.isAndroid) const HighPriorityNotificationItem(),
-      if (system.isAndroid) const NetworkSpeedNotificationItem(),
-      if (system.isDesktop) const TraySection(),
-      if (system.isWindows) const HighPriorityItem(),
-      if (system.isWindows) const NetworkFixItem(),
-      if (system.isDesktop) const CloseConnectionsItem(),
-      if (_showBatteryOptimization)
-        BatteryOptimizationItem(onRequest: _requestBatteryOptimization),
-      // 我方鸿蒙专有：长时任务设置入口
-      if (system.isOhos) const BackgroundTaskItem(),
-    ];
-
-    return generateListView(generateSection(items: items));
+    return generateListView([
+      ...generateSection(
+        title: appLocalizations.connections,
+        items: [
+          const SmartAutoStopSection(),
+          if (system.isAndroid) const QuickResponseItem(),
+          // 鸿蒙专有入口：「网络变化时清空 DNS 缓存」的后端链路在鸿蒙本来可用
+          //（VpnPlugin 推 networkChanged → 清核心 DNS 缓存），但 Android 的开关藏在
+          // QuickResponseItem 的关联设置弹窗里（那是省电态快捷设置，鸿蒙没有），
+          // 这里单独提供开关。
+          if (system.isOhos) const FlushDnsOnNetworkChangeItem(),
+          if (system.isDesktop) const CloseConnectionsItem(),
+          const DisableQuicSection(),
+        ],
+      ),
+      if (system.isAndroid)
+        ...generateSection(
+          title: appLocalizations.notification,
+          items: const [
+            HighPriorityNotificationItem(),
+            NetworkSpeedNotificationItem(),
+          ],
+        ),
+      ...generateSection(
+        title: appLocalizations.system,
+        items: [
+          if (system.isAndroid) const DozeSuspendItem(),
+          if (system.isAndroid) const StoreFixItem(),
+          if (system.isDesktop) const TraySection(),
+          if (system.isWindows) const HighPriorityItem(),
+          if (system.isWindows) const NetworkFixItem(),
+          if (_showBatteryOptimization)
+            BatteryOptimizationItem(onRequest: _requestBatteryOptimization),
+          // 鸿蒙专有：长时任务设置入口
+          if (system.isOhos) const BackgroundTaskItem(),
+        ],
+      ),
+    ]);
   }
 }

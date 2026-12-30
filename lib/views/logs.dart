@@ -241,7 +241,9 @@ class _LogScrollController extends ScrollController {
 }
 
 class LogsView extends ConsumerStatefulWidget implements WallpaperTarget {
-  const LogsView({super.key});
+  final bool respectCurrentPage;
+
+  const LogsView({super.key, this.respectCurrentPage = true});
 
   @override
   WallpaperPage get wallpaperPage => WallpaperPage.logs;
@@ -253,11 +255,31 @@ class LogsView extends ConsumerStatefulWidget implements WallpaperTarget {
 class _LogsViewState extends ConsumerState<LogsView>
     with WidgetsBindingObserver {
   var _autoScroll = false;
+  var _isStreaming = false;
+  ProviderSubscription<PageLabel>? _pageLabelSubscription;
+
+  bool get _isActivePage =>
+      !widget.respectCurrentPage ||
+      ref.read(currentPageLabelProvider) == PageLabel.logs;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    globalState.backgroundMode.addListener(_handleBackgroundModeChanged);
+    if (widget.respectCurrentPage) {
+      _pageLabelSubscription = ref.listenManual(currentPageLabelProvider, (
+        prev,
+        next,
+      ) {
+        if (prev == next) return;
+        if (next == PageLabel.logs) {
+          _initLogs();
+        } else if (prev == PageLabel.logs) {
+          _stopLogs();
+        }
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       context.afterRouteTransition(_initLogs);
@@ -265,12 +287,32 @@ class _LogsViewState extends ConsumerState<LogsView>
   }
 
   void _initLogs() async {
-    if (!mounted) return;
+    if (!mounted ||
+        !_isActivePage ||
+        globalState.backgroundMode.value ||
+        _isStreaming) {
+      return;
+    }
+    _isStreaming = true;
     clashCore.startLog();
     final history = await clashCore.getLogs();
-    if (!mounted) return;
+    if (!mounted || !_isActivePage || globalState.backgroundMode.value) return;
     if (history.isNotEmpty) {
       ref.read(logsProvider.notifier).mergeHistory(history);
+    }
+  }
+
+  void _stopLogs() {
+    if (!_isStreaming) return;
+    _isStreaming = false;
+    clashCore.stopLog();
+  }
+
+  void _handleBackgroundModeChanged() {
+    if (globalState.backgroundMode.value) {
+      _stopLogs();
+    } else {
+      _initLogs();
     }
   }
 
@@ -278,7 +320,7 @@ class _LogsViewState extends ConsumerState<LogsView>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden) {
-      clashCore.stopLog();
+      _stopLogs();
     } else if (state == AppLifecycleState.resumed) {
       _initLogs();
     }
@@ -286,8 +328,10 @@ class _LogsViewState extends ConsumerState<LogsView>
 
   @override
   void dispose() {
+    _pageLabelSubscription?.close();
+    globalState.backgroundMode.removeListener(_handleBackgroundModeChanged);
     WidgetsBinding.instance.removeObserver(this);
-    clashCore.stopLog();
+    _stopLogs();
     super.dispose();
   }
 

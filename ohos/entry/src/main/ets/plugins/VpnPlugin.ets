@@ -25,13 +25,21 @@ const TAG = 'VpnPlugin';
 /** 本应用 vNIC 的地址段，用于把 VPN 自身网络从「物理网络」中排除 */
 const VNIC_IPV4_PREFIX = '198.51.100.';
 const VNIC_IPV6_PREFIX = 'fdfe:dcba:9876';
+/** 系统 VPN 接口丢失后的二次确认延时（毫秒），避开瞬时切换抖动 */
+const VPN_LOST_CONFIRM_MS = 1500;
 
 export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
   private channel: MethodChannel | null = null;
   private context: common.UIAbilityContext | null = null;
   private isRunning: boolean = false;
+  private activeSessionId: string = '';
+  private sessionSeq: number = 0;
+  private isStartingVpn: boolean = false;
+  private isStoppingVpn: boolean = false;
   private statusSubscriber: commonEventManager.CommonEventSubscriber | null = null;
   private netConnection: connection.NetConnection | null = null;
+  private vpnNetConnection: connection.NetConnection | null = null;
+  private vpnLostCheckTimer: number = -1;
 
 
   getUniqueClassName(): string {
@@ -57,7 +65,25 @@ export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
         this.statusSubscriber,
         (err: BusinessError | null, data: commonEventManager.CommonEventData) => {
           if (!err && data.event === EVENT_VPN_STOPPED) {
+            const eventSessionId = (data.parameters?.['sessionId'] as string | undefined) ?? '';
+            if (this.isStartingVpn) {
+              hilog.warn(DOMAIN, TAG,
+                'Ignore EVENT_VPN_STOPPED during VPN start (eventSession=%{public}s activeSession=%{public}s)',
+                eventSessionId, this.activeSessionId);
+              return;
+            }
+            if (eventSessionId.length > 0 && this.activeSessionId.length > 0
+              && eventSessionId !== this.activeSessionId) {
+              hilog.warn(DOMAIN, TAG,
+                'Ignore stale EVENT_VPN_STOPPED (eventSession=%{public}s activeSession=%{public}s)',
+                eventSessionId, this.activeSessionId);
+              return;
+            }
+            if (!this.isRunning && this.activeSessionId.length === 0) {
+              return;
+            }
             this.isRunning = false;
+            this.activeSessionId = '';
             this.notifyRunState('STOP');
           }
         }
@@ -70,6 +96,7 @@ export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
     // 鸿蒙这里用 @ohos.net.connection 补齐同一职责：系统 DNS 必须送达核心，
     // 否则 mihomo 的 system 解析器为空，会退回内置的 114.114.114.114/8.8.8.8。
     this.registerNetworkCallback();
+    this.registerVpnNetCallback();
   }
 
   onDetachedFromEngine(binding: FlutterPluginBinding): void {
@@ -81,6 +108,8 @@ export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
       commonEventManager.unsubscribe(this.statusSubscriber, (err: BusinessError | null) => {});
       this.statusSubscriber = null;
     }
+    this.clearVpnLostConfirmTimer();
+    this.unregisterVpnNetCallback();
     this.unregisterNetworkCallback();
     hilog.info(DOMAIN, TAG, 'VpnPlugin detached from engine');
   }
@@ -121,6 +150,14 @@ export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
         break;
 
       case 'status':
+        if (this.isRunning && !this.isStartingVpn && !this.isStoppingVpn) {
+          const alive = await this.hasActiveVpnNet();
+          if (!alive) {
+            hilog.warn(DOMAIN, TAG, 'status check: OS VPN interface missing, reconciling to stopped');
+            this.isRunning = false;
+            this.activeSessionId = '';
+          }
+        }
         result.success(this.isRunning);
         break;
 
@@ -169,81 +206,102 @@ export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
   }
 
   private async startVpnInternal(configStr: string, sockPath: string): Promise<number> {
-    const subscriber = await commonEventManager.createSubscriber({
-      events: [EVENT_VPN_TUN_CREATED, EVENT_VPN_START_FAILED],
-      publisherBundleName: 'com.appshub.bettbox'
-    });
+    this.clearVpnLostConfirmTimer();
+    const sessionId = `${Date.now()}_${++this.sessionSeq}`;
+    this.isStartingVpn = true;
+    this.activeSessionId = sessionId;
 
-    const tunPromise = new Promise<number>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        commonEventManager.unsubscribe(subscriber, (err: BusinessError | null) => {});
-        reject(new Error('VPN start timed out waiting for authorization or TUN creation'));
-      }, 30000);
-
-      commonEventManager.subscribe(
-        subscriber,
-        (err: BusinessError | null, data: commonEventManager.CommonEventData) => {
-          if (err) {
-            clearTimeout(timer);
-            commonEventManager.unsubscribe(subscriber, (unsubErr: BusinessError | null) => {});
-            reject(new Error(err.message));
-            return;
-          }
-          if (data.event === EVENT_VPN_TUN_CREATED) {
-            clearTimeout(timer);
-            commonEventManager.unsubscribe(subscriber, (unsubErr: BusinessError | null) => {});
-            resolve(data.code ?? 0);
-          } else if (data.event === EVENT_VPN_START_FAILED) {
-            // 建链失败必须走 reject：此前该分支被 resolve(data.code) 抢先命中，
-            // tunFd = -1 被当成成功返回，Dart 侧据此显示「已连接」但核心拿不到 fd
-            clearTimeout(timer);
-            commonEventManager.unsubscribe(subscriber, (unsubErr: BusinessError | null) => {});
-            reject(new Error(data.data ?? 'VPN start failed'));
-          }
-        }
-      );
-    });
-
-    const want: Want = {
-      bundleName: 'com.appshub.bettbox',
-      abilityName: 'BettboxVpnAbility',
-      parameters: {
-        'vpnConfig': configStr,
-        'sockPath': sockPath
-      }
-    };
-
-    hilog.info(DOMAIN, TAG, 'Calling startVpnExtensionAbility...');
-    await vpnExtension.startVpnExtensionAbility(want);
-
-    let tunFd = 0;
     try {
-      tunFd = await tunPromise;
-    } catch (e) {
-      const message = (e as Error).message ?? 'VPN start failed';
-      // 失败后必须结束扩展实例：sockPath 是启动时通过 want 下发的，
-      // 旧实例不会重新 onCreate，留着它会让后续每次启动都投递到失效路径
-      await this.stopVpnInternal();
-      this.notifyStartFailed(message);
-      // ArkTS 只允许抛出 Error 类型（arkts-limited-throw）
-      throw new Error(message);
-    }
+      const subscriber = await commonEventManager.createSubscriber({
+        events: [EVENT_VPN_TUN_CREATED, EVENT_VPN_START_FAILED],
+        publisherBundleName: 'com.appshub.bettbox'
+      });
 
-    // 0/1/2 是标准输入输出，不可能是 vNIC 的 fd；-1 为能力侧失败码
-    if (tunFd <= 2) {
-      const message = `invalid tun fd from vpn extension: ${tunFd}`;
-      await this.stopVpnInternal();
-      this.notifyStartFailed(message);
-      throw new Error(message);
-    }
+      const tunPromise = new Promise<number>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          commonEventManager.unsubscribe(subscriber, (err: BusinessError | null) => {});
+          reject(new Error('VPN start timed out waiting for authorization or TUN creation'));
+        }, 30000);
 
-    this.isRunning = true;
-    this.notifyRunState('START');
-    hilog.info(DOMAIN, TAG, 'startVpnInternal succeeded with tunFd: %{public}d', tunFd);
-    return tunFd;
+        commonEventManager.subscribe(
+          subscriber,
+          (err: BusinessError | null, data: commonEventManager.CommonEventData) => {
+            if (err) {
+              clearTimeout(timer);
+              commonEventManager.unsubscribe(subscriber, (unsubErr: BusinessError | null) => {});
+              reject(new Error(err.message));
+              return;
+            }
+            const eventSessionId = (data.parameters?.['sessionId'] as string | undefined) ?? '';
+            if (eventSessionId.length > 0 && eventSessionId !== sessionId) {
+              hilog.warn(DOMAIN, TAG,
+                'Ignore stale VPN event %{public}s (eventSession=%{public}s expected=%{public}s)',
+                data.event, eventSessionId, sessionId);
+              return;
+            }
+            if (data.event === EVENT_VPN_TUN_CREATED) {
+              clearTimeout(timer);
+              commonEventManager.unsubscribe(subscriber, (unsubErr: BusinessError | null) => {});
+              resolve(data.code ?? 0);
+            } else if (data.event === EVENT_VPN_START_FAILED) {
+              // 建链失败必须走 reject：此前该分支被 resolve(data.code) 抢先命中，
+              // tunFd = -1 被当成成功返回，Dart 侧据此显示「已连接」但核心拿不到 fd
+              clearTimeout(timer);
+              commonEventManager.unsubscribe(subscriber, (unsubErr: BusinessError | null) => {});
+              reject(new Error(data.data ?? 'VPN start failed'));
+            }
+          }
+        );
+      });
+
+      const want: Want = {
+        bundleName: 'com.appshub.bettbox',
+        abilityName: 'BettboxVpnAbility',
+        parameters: {
+          'vpnConfig': configStr,
+          'sockPath': sockPath,
+          'sessionId': sessionId
+        }
+      };
+
+      hilog.info(DOMAIN, TAG, 'Calling startVpnExtensionAbility (session=%{public}s)...', sessionId);
+      await vpnExtension.startVpnExtensionAbility(want);
+
+      let tunFd = 0;
+      try {
+        tunFd = await tunPromise;
+      } catch (e) {
+        const message = (e as Error).message ?? 'VPN start failed';
+        // 失败后必须结束扩展实例：sockPath 是启动时通过 want 下发的，
+        // 旧实例不会重新 onCreate，留着它会让后续每次启动都投递到失效路径
+        await this.stopVpnInternal();
+        this.notifyStartFailed(message);
+        // ArkTS 只允许抛出 Error 类型（arkts-limited-throw）
+        throw new Error(message);
+      }
+
+      // 0/1/2 是标准输入输出，不可能是 vNIC 的 fd；-1 为能力侧失败码
+      if (tunFd <= 2) {
+        const message = `invalid tun fd from vpn extension: ${tunFd}`;
+        await this.stopVpnInternal();
+        this.notifyStartFailed(message);
+        throw new Error(message);
+      }
+
+      this.isRunning = true;
+      this.notifyRunState('START');
+      hilog.info(DOMAIN, TAG, 'startVpnInternal succeeded with tunFd: %{public}d (session=%{public}s)',
+        tunFd, sessionId);
+      return tunFd;
+    } finally {
+      this.isStartingVpn = false;
+    }
   }
 
   private async stopVpnInternal(): Promise<void> {
+    this.clearVpnLostConfirmTimer();
+    this.isStoppingVpn = true;
+    this.activeSessionId = '';
     const want: Want = {
       bundleName: 'com.appshub.bettbox',
       abilityName: 'BettboxVpnAbility'
@@ -252,6 +310,8 @@ export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
       await vpnExtension.stopVpnExtensionAbility(want);
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'stopVpnExtensionAbility error: %{public}s', JSON.stringify(e));
+    } finally {
+      this.isStoppingVpn = false;
     }
     this.isRunning = false;
     this.notifyRunState('STOP');
@@ -329,6 +389,114 @@ export default class VpnPlugin implements FlutterPlugin, MethodCallHandler {
       });
     } catch (e) {
       hilog.warn(DOMAIN, TAG, 'unregister network callback error: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  /** 监听系统 VPN 承载（BEARER_VPN），在静默销毁或被抢占时同步状态 */
+  private registerVpnNetCallback(): void {
+    if (this.vpnNetConnection) {
+      return;
+    }
+    try {
+      const specifier: connection.NetSpecifier = {
+        netCapabilities: {
+          bearerTypes: [connection.NetBearType.BEARER_VPN]
+        }
+      };
+      const vpnNetConnection = connection.createNetConnection(specifier);
+      vpnNetConnection.on('netLost', (data: connection.NetHandle): void => {
+        this.scheduleVpnLostConfirm();
+      });
+      vpnNetConnection.register((err: BusinessError) => {
+        if (err) {
+          hilog.warn(DOMAIN, TAG, 'register VPN network callback failed: %{public}s', JSON.stringify(err));
+          return;
+        }
+        this.vpnNetConnection = vpnNetConnection;
+        hilog.info(DOMAIN, TAG, 'VPN network callback registered');
+      });
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'create VPN NetConnection error: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  private unregisterVpnNetCallback(): void {
+    const vpnNetConnection = this.vpnNetConnection;
+    if (!vpnNetConnection) {
+      return;
+    }
+    this.vpnNetConnection = null;
+    try {
+      vpnNetConnection.unregister((err: BusinessError) => {
+        if (err) {
+          hilog.warn(DOMAIN, TAG, 'unregister VPN network callback failed: %{public}s', JSON.stringify(err));
+        }
+      });
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'unregister VPN network callback error: %{public}s', JSON.stringify(e));
+    }
+  }
+
+  private clearVpnLostConfirmTimer(): void {
+    if (this.vpnLostCheckTimer !== -1) {
+      clearTimeout(this.vpnLostCheckTimer);
+      this.vpnLostCheckTimer = -1;
+    }
+  }
+
+  private scheduleVpnLostConfirm(): void {
+    if (!this.isRunning || this.isStartingVpn || this.isStoppingVpn) {
+      return;
+    }
+    this.clearVpnLostConfirmTimer();
+    this.vpnLostCheckTimer = setTimeout(() => {
+      this.vpnLostCheckTimer = -1;
+      this.confirmVpnLost().catch((err: Error) => {
+        hilog.warn(DOMAIN, TAG, 'confirmVpnLost failed: %{public}s', JSON.stringify(err));
+      });
+    }, VPN_LOST_CONFIRM_MS);
+  }
+
+  private async confirmVpnLost(): Promise<void> {
+    if (!this.isRunning || this.isStartingVpn || this.isStoppingVpn) {
+      return;
+    }
+    if (await this.hasActiveVpnNet()) {
+      return;
+    }
+    hilog.warn(DOMAIN, TAG, 'VPN interface lost in OS, syncing state to STOP');
+    this.isRunning = false;
+    this.activeSessionId = '';
+    this.notifyRunState('STOP');
+  }
+
+  /** 检查系统当前是否存在活跃的 VPN 网络接口（查询异常时保留原状态避免误停） */
+  private async hasActiveVpnNet(): Promise<boolean> {
+    try {
+      const nets = await connection.getAllNets();
+      for (const net of nets) {
+        try {
+          const caps = await connection.getNetCapabilities(net);
+          const bearers = caps.bearerTypes ?? [];
+          if (bearers.includes(connection.NetBearType.BEARER_VPN)) {
+            return true;
+          }
+        } catch (e) {
+          // 网络可能在枚举过程中失效，继续检查下一项
+        }
+        try {
+          const props = await connection.getConnectionProperties(net);
+          if (this.isVpnProperties(props)) {
+            return true;
+          }
+        } catch (e) {
+          // 同上
+        }
+      }
+      return false;
+    } catch (e) {
+      hilog.warn(DOMAIN, TAG, 'hasActiveVpnNet failed: %{public}s', JSON.stringify(e));
+      return this.isRunning;
     }
   }
 

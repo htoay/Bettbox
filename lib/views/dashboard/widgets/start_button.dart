@@ -59,13 +59,13 @@ class _StartButtonState extends ConsumerState<StartButton>
         DashboardChip(
           icon: Icons.vpn_lock_rounded,
           label: appLocalizations.tun,
-          onTap: () => showTunSheet(context),
+          onTap: () => showNetworkSheet(context),
         )
       else if (system.isDesktop && systemProxy)
         DashboardChip(
           icon: Icons.settings_ethernet_rounded,
           label: appLocalizations.systemProxy,
-          onTap: () => showSystemProxySheet(context),
+          onTap: () => showNetworkSheet(context),
         ),
     ];
   }
@@ -218,8 +218,8 @@ class _StartButtonState extends ConsumerState<StartButton>
                 ],
               ),
             )
-          : Padding(
-              padding: const EdgeInsets.only(right: 72),
+          : DashboardMarkPadding(
+              padding: const EdgeInsets.only(right: 16),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [

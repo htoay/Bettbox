@@ -5,6 +5,10 @@ extension GlobalStateTasks on GlobalState {
     if (tasks != null) {
       this.tasks = tasks;
     }
+    if (backgroundMode.value && !_keepBackgroundTrafficUpdates) {
+      stopUpdateTasks();
+      return;
+    }
     final token = ++_taskLoopToken;
     timer?.cancel();
     timer = null;
@@ -115,7 +119,13 @@ extension GlobalStateTasks on GlobalState {
     if (!system.isMobile) return;
     try {
       final actuallyRunning = await service?.getStatus() ?? false;
-      if (!actuallyRunning || isStart) return;
+      if (!actuallyRunning) {
+        if (isStart) {
+          await appController.updateStatus(false);
+        }
+        return;
+      }
+      if (isStart) return;
       await updateStartTime();
       if (!isStart) return;
       appController.ref.read(runTimeProvider.notifier).value = 0;
@@ -248,6 +258,7 @@ extension GlobalStateTasks on GlobalState {
       final started = await service?.startVpn();
       if (started == false) {
         commonPrint.log('startVpn failed, abort start sequence');
+        startTime = null;
         if (keepAliveWanted) {
           await _ensureBackgroundTaskStopped();
         }

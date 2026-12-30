@@ -115,9 +115,18 @@ function buildRoute(cidr: Cidr, gateway: string): connection.RouteInfo {
 
 export default class BettboxVpnAbility extends VpnExtensionAbility {
   private vpnConnection: vpnExtension.VpnConnection | null = null;
+  private activeSessionId: string = '';
+
+  private sessionParams(): Record<string, Object> {
+    const params: Record<string, Object> = {
+      'sessionId': this.activeSessionId
+    };
+    return params;
+  }
 
   async onCreate(want: Want): Promise<void> {
-    hilog.info(DOMAIN, TAG, 'BettboxVpnAbility onCreate');
+    this.activeSessionId = (want.parameters?.['sessionId'] as string | undefined) ?? '';
+    hilog.info(DOMAIN, TAG, 'BettboxVpnAbility onCreate (session=%{public}s)', this.activeSessionId);
     try {
       this.vpnConnection = vpnExtension.createVpnConnection(this.context);
 
@@ -138,7 +147,20 @@ export default class BettboxVpnAbility extends VpnExtensionAbility {
         hilog.warn(DOMAIN, TAG, 'protectProcessNet before create failed, will retry after create');
       }
 
-      const tunFd = await this.vpnConnection.create(config);
+      let tunFd = -1;
+      try {
+        tunFd = await this.vpnConnection.create(config);
+      } catch (createErr) {
+        const bizErr = createErr as BusinessError;
+        if (bizErr?.code === 2203002) {
+          // 系统侧尚有未回收的旧 vNIC（2203002），先销毁再重试一次建链
+          hilog.warn(DOMAIN, TAG, 'VPN already exists (2203002), destroying stale connection and retrying');
+          await this.destroyConnection();
+          tunFd = await this.vpnConnection.create(config);
+        } else {
+          throw new Error(bizErr?.message ?? JSON.stringify(createErr));
+        }
+      }
       hilog.info(DOMAIN, TAG,
         'VPN TUN created, tunFd=%{public}d mtu=%{public}d routes=%{public}d ipv6=%{public}s',
         tunFd, config.mtu ?? MTU_DEFAULT, config.routes?.length ?? 0,
@@ -170,7 +192,8 @@ export default class BettboxVpnAbility extends VpnExtensionAbility {
       commonEventManager.publish(EVENT_VPN_TUN_CREATED, {
         bundleName: 'com.appshub.bettbox',
         code: tunFd,
-        data: tunFd.toString()
+        data: tunFd.toString(),
+        parameters: this.sessionParams()
       }, (err: BusinessError | null) => {
         if (err) {
           hilog.error(DOMAIN, TAG, 'publish TUN_CREATED error: %{public}s', JSON.stringify(err));
@@ -372,7 +395,8 @@ export default class BettboxVpnAbility extends VpnExtensionAbility {
     commonEventManager.publish(EVENT_VPN_START_FAILED, {
       bundleName: 'com.appshub.bettbox',
       code: -1,
-      data: message
+      data: message,
+      parameters: this.sessionParams()
     }, (err: BusinessError | null) => {
       if (err) {
         hilog.error(DOMAIN, TAG, 'publish START_FAILED error: %{public}s', JSON.stringify(err));
@@ -382,7 +406,7 @@ export default class BettboxVpnAbility extends VpnExtensionAbility {
 
 
   onDestroy(): void {
-    hilog.info(DOMAIN, TAG, 'BettboxVpnAbility onDestroy');
+    hilog.info(DOMAIN, TAG, 'BettboxVpnAbility onDestroy (session=%{public}s)', this.activeSessionId);
     // 后台保活由主进程 UIAbility 负责：官方约束「Stage 模型下长时任务仅支持 UIAbility 申请」，
     // 扩展申请必然 401。这里只做 VPN 自身的清理。
     if (this.vpnConnection) {
@@ -394,7 +418,9 @@ export default class BettboxVpnAbility extends VpnExtensionAbility {
     commonEventManager.publish(EVENT_VPN_STOPPED, {
       bundleName: 'com.appshub.bettbox',
       code: 0,
-      data: 'STOPPED'
+      data: 'STOPPED',
+      parameters: this.sessionParams()
     }, (err: BusinessError | null) => {});
+    this.activeSessionId = '';
   }
 }

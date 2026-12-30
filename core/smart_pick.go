@@ -26,9 +26,9 @@ type smartLevel struct {
 }
 
 var (
-	smartLazy     = &smartLevel{tolerance: 1.25, ratio: 2, margin: 100, entry: true}
-	smartBalanced = &smartLevel{tolerance: 1.15, ratio: 2, margin: 100, entry: true}
-	smartActive   = &smartLevel{tolerance: 1.05, ratio: 1.6, margin: 60}
+	smartLazy     = &smartLevel{tolerance: 1.1998, ratio: 2, margin: 100, entry: true}
+	smartBalanced = &smartLevel{tolerance: 1.1314, ratio: 2, margin: 100, entry: true}
+	smartActive   = &smartLevel{tolerance: 1.0666, ratio: 1.6, margin: 60}
 )
 
 func smartLevelOf(name string) *smartLevel {
@@ -51,6 +51,9 @@ type smartMember struct {
 func (m smartMember) alive(proxy constant.Proxy) bool {
 	if m.node != nil {
 		proxy = m.node
+	}
+	if !math.IsInf(m.cost, 1) {
+		return proxy.AliveForTestUrl(m.url)
 	}
 	return proxy.LastDelayForTestUrl(m.url) != math.MaxUint16
 }
@@ -302,7 +305,7 @@ func buildSmartSnapshot(proxies map[string]constant.Proxy, now int64) *smartSnap
 			key := [2]string{target.Url, target.Proxy}
 			stat, ok := stats[key]
 			if !ok {
-				stat = computeDelayStats(series[target.Url][target.Proxy].buckets, now)
+				stat = seriesDelayStats(series[target.Url][target.Proxy])
 				stats[key] = stat
 			}
 			items = append(items, delayRanked{name: target.Name, proxy: target.Proxy, stats: stat})
@@ -435,7 +438,7 @@ func pickSmartNode(group, url string, proxies []constant.Proxy, current constant
 		if best == nil || item.member.rank < best.member.rank {
 			best = item
 		}
-		if isKept {
+		if isKept && item.proxy.LastDelayForTestUrl(url) != math.MaxUint16 {
 			kept = item
 		}
 	}

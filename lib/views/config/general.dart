@@ -25,7 +25,7 @@ class LogLevelItem extends ConsumerWidget {
     return ListItem<LogLevel>.options(
       leading: const AppIcon(Icons.info_outline),
       title: Text(appLocalizations.logLevel),
-      subtitle: Text(logLevel.label),
+      trailing: ListItemValue(logLevel.label),
       delegate: OptionsDelegate<LogLevel>(
         title: appLocalizations.logLevel,
         options: LogLevel.values,
@@ -68,7 +68,7 @@ class _UaItemState extends ConsumerState<UaItem> {
     return ListItem(
       leading: const AppIcon(Icons.computer_outlined),
       title: const Text('UA'),
-      subtitle: Text(
+      trailing: ListItemValue(
         isCustom ? appLocalizations.custom : appLocalizations.defaultText,
       ),
       onTap: () async {
@@ -96,7 +96,7 @@ class KeepAliveIntervalItem extends ConsumerWidget {
     return ListItem.input(
       leading: const AppIcon(Icons.timer_outlined),
       title: Text(appLocalizations.keepAliveIntervalDesc),
-      subtitle: Text('$keepAliveInterval ${appLocalizations.seconds}'),
+      trailing: ListItemValue('$keepAliveInterval ${appLocalizations.seconds}'),
       delegate: InputDelegate(
         title: appLocalizations.keepAliveIntervalDesc,
         suffixText: appLocalizations.seconds,
@@ -145,25 +145,50 @@ class TestUrlItem extends ConsumerWidget {
         child: Text(testUrl),
       ),
       onTap: () async {
-        await globalState.showAdaptiveSheet(
-          child: _TestUrlDialog(currentUrl: testUrl),
-        );
+        await globalState.showAdaptiveSheet(child: const _TestUrlDialog());
       },
     );
   }
 }
 
 class _TestUrlDialog extends ConsumerWidget {
-  final String currentUrl;
+  const _TestUrlDialog();
 
-  const _TestUrlDialog({required this.currentUrl});
+  static String _withScheme(String url, {required bool https}) =>
+      url.replaceFirst(
+        RegExp(r'^https?', caseSensitive: false),
+        https ? 'https' : 'http',
+      );
+
+  Widget _buildSwitch(
+    BuildContext context, {
+    required String label,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: context.textTheme.bodyMedium)),
+          Switch(value: value, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context, ref) {
-    final isPresetUrl = presetTestUrls.contains(currentUrl);
-    final overrideTestUrl = ref.watch(
-      appSettingProvider.select((state) => state.overrideTestUrl),
+    final (currentUrl, overrideTestUrl) = ref.watch(
+      appSettingProvider.select(
+        (state) => (state.testUrl, state.overrideTestUrl),
+      ),
     );
+    final https = !currentUrl.toLowerCase().startsWith('http://');
+    final presetUrls = [
+      for (final url in presetTestUrls) _withScheme(url, https: https),
+    ];
+    final isPresetUrl = presetUrls.contains(currentUrl);
 
     return CommonDialog(
       title: appLocalizations.testUrl,
@@ -171,28 +196,28 @@ class _TestUrlDialog extends ConsumerWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  appLocalizations.overrideTestUrl,
-                  style: context.textTheme.bodyMedium,
+          _buildSwitch(
+            context,
+            label: appLocalizations.overrideTestUrl,
+            value: overrideTestUrl,
+            onChanged: (value) => ref
+                .read(appSettingProvider.notifier)
+                .updateState((state) => state.copyWith(overrideTestUrl: value)),
+          ),
+          _buildSwitch(
+            context,
+            label: appLocalizations.useHttpsLink,
+            value: https,
+            onChanged: (value) => ref
+                .read(appSettingProvider.notifier)
+                .updateState(
+                  (state) => state.copyWith(
+                    testUrl: _withScheme(state.testUrl, https: value),
+                  ),
                 ),
-                Switch(
-                  value: overrideTestUrl,
-                  onChanged: (value) => ref
-                      .read(appSettingProvider.notifier)
-                      .updateState(
-                        (state) => state.copyWith(overrideTestUrl: value),
-                      ),
-                ),
-              ],
-            ),
           ),
           const SizedBox(height: 8),
-          for (final url in presetTestUrls)
+          for (final url in presetUrls)
             OptionItem(
               text: url,
               selected: currentUrl == url,
@@ -258,7 +283,7 @@ class PortItem extends ConsumerWidget {
     return ListItem(
       leading: const AppIcon(Icons.adjust_outlined),
       title: Text(appLocalizations.port),
-      subtitle: Text('$mixedPort'),
+      trailing: ListItemValue('$mixedPort'),
       onTap: () {
         handleShowPortDialog();
       },
@@ -308,7 +333,7 @@ class AllowLanItem extends ConsumerWidget {
       title: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(appLocalizations.allowLan),
+          Flexible(child: Text(appLocalizations.allowLan)),
           Tooltip(
             message: appLocalizations.userAuth,
             child: Material(
@@ -376,7 +401,7 @@ class FindProcessItem extends ConsumerWidget {
     return ListItem<FindProcessMode>.options(
       leading: const AppIcon(Icons.polymer_outlined),
       title: Text(appLocalizations.findProcessMode),
-      subtitle: Text(_label(findProcessMode)),
+      trailing: ListItemValue(_label(findProcessMode)),
       delegate: OptionsDelegate<FindProcessMode>(
         title: appLocalizations.findProcessMode,
         options: FindProcessMode.values,
@@ -604,21 +629,26 @@ class _SecretDialogState extends ConsumerState<_SecretDialog> {
   }
 }
 
-List<Widget> get generalItems => generateSection(
-  items: [
-    const LogLevelItem(),
-    const UaItem(),
-    if (system.isDesktop) const KeepAliveIntervalItem(),
-    const TestUrlItem(),
-    const PortItem(),
-    const FindProcessItem(),
-    const Ipv6Item(),
-    const AllowLanItem(),
-    const UnifiedDelayItem(),
-    const TcpConcurrentItem(),
-    const ExternalControllerItem(),
-  ],
-);
+List<Widget> get generalItems => [
+  ...generateSection(
+    items: const [LogLevelItem(), UaItem(), FindProcessItem()],
+  ),
+  ...generateSection(
+    title: appLocalizations.network,
+    items: [
+      const PortItem(),
+      const AllowLanItem(),
+      const Ipv6Item(),
+      const TcpConcurrentItem(),
+      if (system.isDesktop) const KeepAliveIntervalItem(),
+    ],
+  ),
+  ...generateSection(
+    title: appLocalizations.startTest,
+    items: const [TestUrlItem(), UnifiedDelayItem()],
+  ),
+  ...generateSection(items: const [ExternalControllerItem()]),
+];
 
 class GeneralListView extends StatelessWidget {
   const GeneralListView({super.key});

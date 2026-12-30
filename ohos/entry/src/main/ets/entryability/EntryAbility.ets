@@ -66,6 +66,10 @@ export default class EntryAbility extends FlutterAbility {
     // 同上：基类会调用 delegate.onShow()，漏掉会导致 Flutter 视图不渲染
     super.onForeground();
     hilog.info(0x0001, 'EntryAbility', 'onForeground');
+    AppPlugin.ensureKeepAliveFromForeground(this.context).catch((err: Error) => {
+      hilog.warn(DOMAIN, TAG, 'ensure keep-alive on foreground failed: %{public}s',
+        JSON.stringify(err));
+    });
   }
 
   popSystemNavigator(): boolean {

@@ -4,12 +4,12 @@
 
 # Bettbox for HarmonyOS NEXT
 
-[![Upstream](https://img.shields.io/badge/Upstream-v1.20.5-blue)](https://github.com/appshubcc/Bettbox)
+[![Upstream](https://img.shields.io/badge/Upstream-v1.20.6-blue)](https://github.com/appshubcc/Bettbox)
 [![Platform](https://img.shields.io/badge/Platform-HarmonyOS%20NEXT%20%7C%20arm64--v8a-0A59F7)](#background--features)
 [![License](https://img.shields.io/badge/License-GPL--3.0-green)](../LICENSE)
 [![Changelog](https://img.shields.io/badge/Changelog-Keep%20a%20Changelog%201.1.0-orange)](../CHANGELOG.md)
 
-Unofficial **HarmonyOS NEXT / OpenHarmony (`arm64-v8a`)** port of [appshubcc/Bettbox](https://github.com/appshubcc/Bettbox), synced with upstream **v1.20.5**. Upstream behaviour is preserved outside HarmonyOS-specific adaptations.
+Unofficial **HarmonyOS NEXT / OpenHarmony (`arm64-v8a`)** port of [appshubcc/Bettbox](https://github.com/appshubcc/Bettbox), synced with upstream **v1.20.6**. Upstream behaviour is preserved outside HarmonyOS-specific adaptations.
 
 > [!WARNING]
 > **Disclaimer summary**: This is an unofficial, community-maintained third-party port with no affiliation with or endorsement by the upstream authors, Huawei, or any service provider.
@@ -39,7 +39,7 @@ This fork maintains HarmonyOS support only and merges tagged upstream releases v
 | Delay history, health ranking & smart routing | ✅ Supported | 7-day local latency trends, health scoring, smart switch sensitivity, and easy smart takeover |
 | Network toolbox & speed test | ✅ Supported | IP lookup & risk detection, traffic stats, Ping, Traceroute, NAT, DNS, MRS, iPerf3, AGE, and Speedtest |
 | Profile management & script overrides | ✅ Supported | Profile merge, managed scripts, shared node library, batch node delete, and bundled Rust engine (`libcode_forge.so` / rquickjs) |
-| Background keep-alive & crash recovery | ✅ Supported | Continuous task (data transfer / audio / compute), cancel self-healing, watchdog, and abnormal-exit recovery |
+| Background keep-alive & crash recovery | ✅ Supported | Continuous task (`dataTransfer` live-view heartbeat / audio / compute), cancel self-healing, foreground restore, watchdog, and abnormal-exit recovery |
 | Physical DNS push & DNS cache flush | ✅ Supported | Pushes physical network DNS servers to core; optional DNS cache flush on network change |
 | Deep-link import & native QR scanner | ✅ Supported | Supports `clash://install-config?url=...` and HarmonyOS Scan Kit |
 | Dashboard network info & usage | ✅ Supported | Native `getNetworkInfo` (type / gateway / DNS), single-row usage style, and cached profile node counts |
@@ -91,7 +91,7 @@ python3 scripts/build_ohos.py                 # Unsigned release HAP (injects AP
 python3 scripts/build_ohos.py --debug         # Debug HAP (injects extensionProcessMode)
 python3 scripts/build_ohos.py --app-env pre   # Pre-release build (displays PRE badge)
 python3 scripts/build_ohos.py --sign          # Sign using local signingConfigs in ohos/build-profile.json5
-python3 scripts/build_ohos.py --version-code 2026121801  # Temporary versionCode override (restored after build)
+python3 scripts/build_ohos.py --version-code 2026122401  # Temporary versionCode override (restored after build)
 ```
 
 Output is written to `build/ohos/hap/entry-default-unsigned.hap`. The script synchronizes versions from `pubspec.yaml` to `ohos/AppScope/app.json5`, temporarily applies `ohos/pubspec_overrides.yaml`, gzip-compresses geo databases inside the HAP (~5.5 MiB savings, decompressed transparently on first launch), and verifies `APP_ENV=stable`, `libapp.so`, absence of `kernel_blob.bin`, icon tree-shaking, and bundled assets.
@@ -130,7 +130,7 @@ Validates the unsigned HAP (rejecting any artifact containing a signing profile)
 
 - **Abstract-namespace Unix socket TUN handover**: Release VPN extensions run in an isolated `vpn_isolate_hap` SELinux domain where file-backed Unix sockets return `EACCES`. Handover uses a Linux abstract-namespace socket (`@bettbox_tun_<token>`) with a 128-bit `Random.secure()` token, bounded non-blocking `connect + poll` `SCM_RIGHTS` delivery from C++, and `SO_PEERCRED` UID verification in Go.
 - **Dialog & lifecycle compatibility**: `CommonDialog` explicitly sets `scrollable: false` to counter `flutter_ohos`'s default `scrollable: true`; `EntryAbility` calls `super` in `onForeground`/`onBackground` to keep Flutter rendering active.
-- **Continuous-task keep-alive**: Requested from `UIAbility` before VPN startup under the Stage model, with cancel listeners, fast re-application, and a 30s watchdog. `taskKeeping` requires the `ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM` ACL permission.
+- **Continuous-task keep-alive & VPN state sync**: Requested from `UIAbility` before VPN startup under the Stage model. `dataTransfer` mode reuses the task `notificationId` to send periodic system proxy live-view progress updates (`1..99` loop) to avoid the 10-minute idle cancellation timeout. Cancel listeners trigger fast re-application (budget reset on success and foreground return), `onForeground` restores missing tasks, and a 30s watchdog provides fallback. VPN extension events carry a `sessionId` for race-free restarts, and `BEARER_VPN` interface monitoring reconciles silent drops. `taskKeeping` requires the `ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM` ACL permission.
 - **Typography fallback**: Explicitly targets `HarmonyOS Sans` when bundled font override is off, and places `assets/fonts/SpaceFix.ttf` (`U+0020`) first in `fontFamilyFallback` so ASCII digits and spaces are not picked up by the system emoji font.
 - **Core & security hardening**: Go overlay injects HarmonyOS CA paths and musl `dlopen` TLS patches; system DNS resolver uses `atomic.Pointer`; CommonEvents restrict publisher/subscriber bundle names; file picker and external/deep links enforce path-traversal and `http`/`https` allowlist checks.
 - **Single-ABI packaging**: Ships `arm64-v8a` only.

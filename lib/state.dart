@@ -262,10 +262,10 @@ class GlobalState {
             : 'com.appshub.bettbox',
         version: nativeInfo?.version.isNotEmpty == true
             ? nativeInfo!.version
-            : '1.20.5',
+            : '1.20.6',
         buildNumber: nativeInfo?.buildNumber.isNotEmpty == true
             ? nativeInfo!.buildNumber
-            : '2026121801',
+            : '2026122401',
       );
     }
   }

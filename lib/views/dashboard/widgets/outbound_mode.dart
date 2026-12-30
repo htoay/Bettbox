@@ -290,7 +290,7 @@ class _OutboundStatusChips extends ConsumerWidget {
         _StatusChip(
           label: isVpn ? 'VPN' : 'TUN',
           active: isStart && tunEnable && (isVpn || realTunEnable),
-          onTap: () => isVpn ? showVpnSheet(context) : showTunSheet(context),
+          onTap: () => showNetworkSheet(context),
         ),
         // 鸿蒙未开放系统 HTTP 代理能力，对应状态胶囊不展示
         if (!system.isOhos) ...[
@@ -298,7 +298,7 @@ class _OutboundStatusChips extends ConsumerWidget {
           _StatusChip(
             label: appLocalizations.systemProxy,
             active: isStart && systemProxyEnable,
-            onTap: () => showSystemProxySheet(context),
+            onTap: () => showNetworkSheet(context),
           ),
         ],
       ],

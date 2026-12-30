@@ -12,6 +12,7 @@ import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { backgroundTaskManager } from '@kit.BackgroundTasksKit';
 import { audio } from '@kit.AudioKit';
 import { avSession } from '@kit.AVSessionKit';
+import { notificationManager } from '@kit.NotificationKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
@@ -35,25 +36,32 @@ const MODE_TASK_KEEPING = 'taskKeeping';
 /**
  * 保活首选模式 = taskKeeping（计算任务）。
  *
- * 真机实测（HarmonyOS 7.0.0 / API 26）：
- *  · 证书 ACL 已含 ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM 时，
- *    `startBackgroundRunning(ctx, ['taskKeeping'], agent)` 正常返回，
- *    连续任务在 TUN 建好后 ~113ms 由系统创建成功 —— 不存在「申请会挂住」。
- *  · taskKeeping 没有 dataTransfer 的「10 分钟必须更新进度」义务（进度只能经实况窗
- *    履行，场景权限未开通时返回 401），也不需要 audioPlayback 的真实音频渲染。
- *
- * ⚠️ 不要给其它模式附加 dataTransfer：附加即把 C4 的进度义务引入整个任务，
- *    实测会在 10 分 03 秒被系统取消（resource_schedule_service:
- *    StopContinuousTaskByUserInner ... because notification remove）。
+ * 在具备 ohos.permission.KEEP_BACKGROUND_RUNNING_SYSTEM 授权的环境中，
+ * `taskKeeping` 无进度更新义务，也不需要 audioPlayback 的音频渲染与会话。
+ * 未授权或降级到 `dataTransfer` 时，必须通过系统代理实况窗按周期刷新进度，
+ * 避免触发系统 10 分钟未更新进度自动取消（reason=12）。
  */
 const PREFERRED_MODE = MODE_TASK_KEEPING;
 
 /**
- * 取消原因里「dataTransfer 的进度义务被判违约」这一族：
+ * dataTransfer 进度心跳间隔（毫秒）：
+ * 首次延迟 5s 避开刚建任务的通知注册窗口；周期 60s 避开通知限流（1600009），
+ * 同时远小于系统 10 分钟无进度更新取消阈值。
+ */
+const DATA_TRANSFER_HEARTBEAT_INITIAL_MS = 5000;
+const DATA_TRANSFER_HEARTBEAT_INTERVAL_MS = 60000;
+
+/**
+ * 取消原因中属于 dataTransfer 速率/进度校验的一族：
  * 4 = SYSTEM_CANCEL_DATA_TRANSFER_LOW_SPEED，12 = SYSTEM_CANCEL_DATA_TRANSFER_NOT_UPDATE。
- * 遇到它们重申请 dataTransfer 必然重演 10 分 03 秒的取消，必须换模式而不是重试。
+ * 遇到它们时优先切换到 taskKeeping，降低再次被系统取消的概率。
  */
 const REASON_DATA_TRANSFER_FATAL: number[] = [4, 12];
+
+interface StartedContinuousTask {
+  modes: string[];
+  notificationId: number;
+}
 
 /** 系统取消后连续重申请的预算（次）：用完即停手，避免对系统管控死缠烂打（C14） */
 const KEEPALIVE_REAPPLY_BUDGET = 3;
@@ -155,6 +163,15 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
   private continuousTaskListenerReady: boolean = false;
   /** 取消后重申请的剩余预算（成功拿到任务即回满），防止无限热循环 */
   private keepAliveReapplyBudget: number = KEEPALIVE_REAPPLY_BUDGET;
+  /** dataTransfer 关联的系统代理实况窗通知 ID（无 dataTransfer 时为 -1） */
+  private dataTransferNotificationId: number = -1;
+  /** dataTransfer 进度心跳定时器 */
+  private dataTransferHeartbeatTimerId: number = -1;
+  private dataTransferInitialTimerId: number = -1;
+  /** dataTransfer 进度值（严格循环在 1..99，不置 100 以避免触发完成态提示） */
+  private dataTransferProgress: number = 1;
+  /** 保活通知标题 */
+  private keepAliveTitle: string = 'Bettbox';
 
   private keepAliveRenderer: audio.AudioRenderer | null = null;
   private keepAliveSession: avSession.AVSession | null = null;
@@ -207,6 +224,11 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
   }
 
   onDetachedFromEngine(binding: FlutterPluginBinding): void {
+    this.stopKeepAliveWatchdog();
+    this.stopDataTransferHeartbeat();
+    if (AppPlugin.liveInstance === this) {
+      AppPlugin.liveInstance = null;
+    }
     if (this.channel) {
       this.channel.setMethodCallHandler(null);
       this.channel = null;
@@ -496,14 +518,6 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
 
   /**
    * 从通道参数解析请求的长时任务模式，非法/空入参回退 taskKeeping。
-   *
-   * ⚠️ 这里**不再**给 audioPlayback 自动补 dataTransfer。旧实现补了它，理由是
-   * 「音频可能被冻结，靠 dataTransfer 兜底」—— 但副作用是致命的：主/子模式的
-   * 一致性校验与进度义务是**逐模式**生效的，一旦 dataTransfer 进入任务集合，
-   * 整个任务都要满足 C4「10 分钟内更新一次进度」，而进度只能经实况窗履行；
-   * 本机 startLiveView 返回 401（AGC 场景权限未开通），义务必然违约，
-   * 于是系统在 10 分 03 秒取消整个任务，把本来无义务的 audioPlayback 一起带走。
-   * 兜底应改用 taskKeeping（见 startTaskWithFallback 的降级链），而不是 dataTransfer。
    */
   private parseBgModes(call: MethodCall): string[] {
     const raw = call.argument('modes') as string[] | null | undefined;
@@ -554,43 +568,59 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
     }
     try {
       const modes = this.parseBgModes(call);
+      const title = (call.argument('taskTitle') as string | null | undefined) || '';
+      if (title.length > 0) {
+        this.keepAliveTitle = title;
+      }
       let effectiveModes: string[] = modes;
+      let notificationId: number = this.dataTransferNotificationId;
       const runningModes = await this.getBackgroundTaskModes();
       if (runningModes.length === 0) {
-        effectiveModes = await AppPlugin.startTaskWithFallback(this.context, modes);
+        const started = await AppPlugin.startTaskWithFallback(this.context, modes);
+        effectiveModes = started.modes;
+        notificationId = started.notificationId;
       } else if (this.canUpdateTo(runningModes, modes)) {
         // 9800005 #14：update 只允许保持原类型并在其上新增 dataTransfer。
-        // 任务可能属于其他 ability 上下文（如 VPN extension 自保任务），
-        // 此时对本上下文 update 会失败，回退为尽力停旧后新建本上下文的任务
+        // 任务可能属于其他 ability 上下文，此时对本上下文 update 会失败，
+        // 回退为尽力停旧后新建本上下文的任务
         try {
-          await withTimeout(backgroundTaskManager.updateBackgroundRunning(this.context, modes),
-            BG_TASK_CALL_TIMEOUT_MS, 'updateBackgroundRunning');
+          const notification = await withTimeout(
+            backgroundTaskManager.updateBackgroundRunning(this.context, modes),
+            BG_TASK_CALL_TIMEOUT_MS,
+            'updateBackgroundRunning'
+          );
+          notificationId = notification?.notificationId ?? notificationId;
           hilog.info(DOMAIN, TAG, 'updateBackgroundRunning: %{public}s', JSON.stringify(modes));
         } catch (updateErr) {
           hilog.info(DOMAIN, TAG,
             'updateBackgroundRunning failed, fallback to restart: %{public}s',
             JSON.stringify(updateErr));
           await this.stopTaskBestEffort();
-          effectiveModes = await AppPlugin.startTaskWithFallback(this.context, modes);
+          const started = await AppPlugin.startTaskWithFallback(this.context, modes);
+          effectiveModes = started.modes;
+          notificationId = started.notificationId;
         }
       } else {
         // 运行中的类型无法通过 update 变更（如 dataTransfer → audio 复合），
         // 必须先停旧任务再按新类型申请
         await this.stopTaskBestEffort();
-        effectiveModes = await AppPlugin.startTaskWithFallback(this.context, modes);
+        const started = await AppPlugin.startTaskWithFallback(this.context, modes);
+        effectiveModes = started.modes;
+        notificationId = started.notificationId;
       }
       // audioPlayback 模式配套真实音频保活播放：官方要求媒体流（MUSIC）后台播放必须接 AVSession，
       // 否则系统检测到后台无会话会强制停止音频输出
-      // taskKeeping 生效时无需静音音频（计算任务本身就防冻结），省电且不占音频焦点
+      // taskKeeping 生效时无需静音音频，省电且不占音频焦点
       if (effectiveModes.includes(MODE_AUDIO_PLAYBACK)) {
-        const title = (call.argument('taskTitle') as string | null | undefined) || '';
-        await this.startKeepAlivePlayback(title);
+        await this.startKeepAlivePlayback(this.keepAliveTitle);
       } else {
         await this.stopKeepAlivePlayback();
       }
       AppPlugin.keepAliveDesired = true;
       this.keepAliveModes = effectiveModes;
       AppPlugin.keepAliveModesSnapshot = effectiveModes;
+      this.keepAliveReapplyBudget = KEEPALIVE_REAPPLY_BUDGET;
+      this.syncDataTransferHeartbeat(effectiveModes, notificationId);
       this.registerContinuousTaskListeners();
       this.startKeepAliveWatchdog();
       result.success(true);
@@ -602,22 +632,21 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
   }
 
   /**
-   * 申请长时任务，返回【实际生效】的模式集合。
+   * 申请长时任务，返回【实际生效】的模式集合与通知 ID。
    *
    * 降级链：调用方请求的模式 → taskKeeping → dataTransfer。
    *  - `requested` 尊重用户在设置里的选择；
-   *  - `taskKeeping` 是首选兜底（本机 ACL 已授予，无进度义务、无音频/定位负担）；
-   *  - `dataTransfer` 是最后退路，只在实况窗场景权限开通后才真正能长期存活，
-   *    降级到它属于「前台可用、后台不承诺」，调用方应按 effective 结果如实提示。
+   *  - `taskKeeping` 是首选兜底（具备系统权限时无进度义务、无音频/定位负担）；
+   *  - `dataTransfer` 配套系统代理实况窗进度心跳，可在无 taskKeeping 权限时
+   *    维持任务存活。
    *
-   * 日志一律用 WARN：release 包（app.json5 `debug:false`）的 hilog **info 级会被系统
-   * 过滤**，真机上完全不可见（实测同机 debug 包可见、release 包 0 条 info），
-   * 保活这条链路的每一步都必须落在 WARN 及以上才能在现场归因。
+   * 日志使用 WARN：release 包（debug:false）的 info 级 hilog 会被系统过滤，
+   * 关键保活状态需落在 WARN 及以上。
    */
   private static async startTaskWithFallback(
     context: common.UIAbilityContext,
     requested: string[]
-  ): Promise<string[]> {
+  ): Promise<StartedContinuousTask> {
     // 严格尊重用户设置，不做静默的模式替换：requested 优先，其后才是兜底项
     const candidates: string[][] = [requested];
     if (!requested.includes(MODE_TASK_KEEPING)) {
@@ -628,37 +657,41 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
     }
     let lastError: Error | null = null;
     for (const modes of candidates) {
-      // taskKeeping 在个别机型上可能长时间不返回：给它更短的超时，尽快走到下一级
+      // taskKeeping 在个别机型或无授权环境可能长时间不返回：缩短超时尽快降级
       const isTaskKeeping = modes.length === 1 && modes[0] === MODE_TASK_KEEPING;
       try {
-        await AppPlugin.startTaskOnContext(context, modes, isTaskKeeping ? 1500 : undefined);
-        hilog.warn(DOMAIN, TAG, 'background task started, modes: %{public}s',
-          JSON.stringify(modes));
-        return modes;
+        const notificationId = await AppPlugin.startTaskOnContext(
+          context,
+          modes,
+          isTaskKeeping ? 1500 : undefined
+        );
+        hilog.warn(DOMAIN, TAG,
+          'background task started, modes: %{public}s notificationId=%{public}d',
+          JSON.stringify(modes), notificationId);
+        return { modes: modes, notificationId: notificationId };
       } catch (err) {
         lastError = err as Error;
         hilog.warn(DOMAIN, TAG, 'start background task %{public}s failed: %{public}s',
           JSON.stringify(modes), JSON.stringify(err));
-        // 超时 ≠ 系统没受理：超时后系统仍可能已建好任务，此时若继续降级会重复申请
-        // （旧任务被覆盖/叠加）。先查一次实际状态，已生效就直接采信。
+        // 超时 ≠ 系统没受理：先查一次实际状态，已生效就直接采信避免重复申请
         const running = await AppPlugin.queryRunningModes(context);
         if (running.length > 0) {
           hilog.warn(DOMAIN, TAG,
             'background task %{public}s reported failure but is actually running: %{public}s',
             JSON.stringify(modes), JSON.stringify(running));
-          return running;
+          return { modes: running, notificationId: -1 };
         }
       }
     }
     throw lastError ?? new Error('start background task failed');
   }
 
-  /** 为指定 UIAbility 上下文申请长时任务（通知点击回主界面） */
+  /** 为指定 UIAbility 上下文申请长时任务（通知点击回主界面），返回 notificationId */
   private static async startTaskOnContext(
     context: common.UIAbilityContext,
     modes: string[],
     timeoutMs: number = BG_TASK_CALL_TIMEOUT_MS
-  ): Promise<void> {
+  ): Promise<number> {
     const bundleInfo = bundleManager.getBundleInfoForSelfSync(
       bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION
     );
@@ -670,9 +703,103 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
     };
     const agent = await withTimeout(wantAgent.getWantAgent(wantInfo),
       BG_TASK_QUERY_TIMEOUT_MS, 'getWantAgent');
-    await withTimeout(backgroundTaskManager.startBackgroundRunning(context, modes, agent),
-      timeoutMs, `startBackgroundRunning(${modes.join('+')})`);
+    const notification = await withTimeout(
+      backgroundTaskManager.startBackgroundRunning(context, modes, agent),
+      timeoutMs,
+      `startBackgroundRunning(${modes.join('+')})`
+    );
     hilog.info(DOMAIN, TAG, 'startBackgroundRunning: %{public}s', JSON.stringify(modes));
+    return notification?.notificationId ?? -1;
+  }
+
+  /** 按当前生效模式同步 dataTransfer 系统代理实况窗进度心跳 */
+  private syncDataTransferHeartbeat(modes: string[], notificationId: number): void {
+    if (modes.includes(MODE_DATA_TRANSFER)) {
+      if (notificationId >= 0) {
+        this.dataTransferNotificationId = notificationId;
+      }
+      if (this.dataTransferNotificationId >= 0) {
+        this.startDataTransferHeartbeat();
+      }
+    } else {
+      this.stopDataTransferHeartbeat();
+      this.dataTransferNotificationId = -1;
+    }
+  }
+
+  /** 启动 dataTransfer 进度心跳：首次延迟 5s，之后每 60s 刷新一次 */
+  private startDataTransferHeartbeat(): void {
+    this.stopDataTransferHeartbeat();
+    this.dataTransferInitialTimerId = setTimeout(() => {
+      this.dataTransferInitialTimerId = -1;
+      this.publishDataTransferHeartbeat().catch((err: Error) => {
+        hilog.warn(DOMAIN, TAG, 'initial dataTransfer heartbeat failed: %{public}s',
+          JSON.stringify(err));
+      });
+    }, DATA_TRANSFER_HEARTBEAT_INITIAL_MS);
+    this.dataTransferHeartbeatTimerId = setInterval(() => {
+      this.publishDataTransferHeartbeat().catch((err: Error) => {
+        hilog.warn(DOMAIN, TAG, 'periodic dataTransfer heartbeat failed: %{public}s',
+          JSON.stringify(err));
+      });
+    }, DATA_TRANSFER_HEARTBEAT_INTERVAL_MS);
+    hilog.warn(DOMAIN, TAG,
+      'dataTransfer heartbeat started (notificationId=%{public}d interval=%{public}dms)',
+      this.dataTransferNotificationId, DATA_TRANSFER_HEARTBEAT_INTERVAL_MS);
+  }
+
+  /** 停止 dataTransfer 进度心跳（保留 notificationId 供外部按需复用） */
+  private stopDataTransferHeartbeat(): void {
+    if (this.dataTransferInitialTimerId !== -1) {
+      clearTimeout(this.dataTransferInitialTimerId);
+      this.dataTransferInitialTimerId = -1;
+    }
+    if (this.dataTransferHeartbeatTimerId !== -1) {
+      clearInterval(this.dataTransferHeartbeatTimerId);
+      this.dataTransferHeartbeatTimerId = -1;
+    }
+  }
+
+  /**
+   * 发布系统代理实况窗进度更新：复用 startBackgroundRunning 返回的 notificationId，
+   * 无需额外申请 LiveViewKit 场景权限即可履行 dataTransfer 进度更新义务。
+   * progressValue 严格保持在 1..99 循环，避免 100 触发完成态响铃/撤除进度环。
+   */
+  private async publishDataTransferHeartbeat(): Promise<void> {
+    if (!AppPlugin.keepAliveDesired || this.dataTransferNotificationId < 0) {
+      return;
+    }
+    this.dataTransferProgress = (this.dataTransferProgress % 99) + 1;
+    const title = this.keepAliveTitle || 'Bettbox';
+    const templateData: Record<string, Object> = {
+      'title': title,
+      'fileName': 'VPN',
+      'progressValue': this.dataTransferProgress
+    };
+    const downloadTemplate: notificationManager.NotificationTemplate = {
+      name: 'downloadTemplate',
+      data: templateData
+    };
+    const request: notificationManager.NotificationRequest = {
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_SYSTEM_LIVE_VIEW,
+        systemLiveView: {
+          typeCode: 8,
+          title: title,
+          text: 'VPN'
+        }
+      },
+      id: this.dataTransferNotificationId,
+      notificationSlotType: notificationManager.SlotType.LIVE_VIEW,
+      template: downloadTemplate
+    };
+    try {
+      await notificationManager.publish(request);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG,
+        'publish dataTransfer heartbeat failed (id=%{public}d): %{public}s',
+        this.dataTransferNotificationId, JSON.stringify(err));
+    }
   }
 
   /**
@@ -715,14 +842,18 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
     }
     await this.stopTaskBestEffort();
     try {
-      const effective = await AppPlugin.startTaskWithFallback(this.context, modes);
-      this.keepAliveModes = effective;
-      AppPlugin.keepAliveModesSnapshot = effective;
-      if (effective.includes(MODE_AUDIO_PLAYBACK)) {
-        await this.startKeepAlivePlayback('');
+      const started = await AppPlugin.startTaskWithFallback(this.context, modes);
+      this.keepAliveModes = started.modes;
+      AppPlugin.keepAliveModesSnapshot = started.modes;
+      this.keepAliveReapplyBudget = KEEPALIVE_REAPPLY_BUDGET;
+      this.syncDataTransferHeartbeat(started.modes, started.notificationId);
+      if (started.modes.includes(MODE_AUDIO_PLAYBACK)) {
+        await this.startKeepAlivePlayback(this.keepAliveTitle);
+      } else {
+        await this.stopKeepAlivePlayback();
       }
       hilog.warn(DOMAIN, TAG, 'background task transitioned: %{public}s',
-        JSON.stringify(effective));
+        JSON.stringify(started.modes));
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'background task transition failed: %{public}s',
         JSON.stringify(err));
@@ -785,9 +916,7 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
   }
 
   /**
-   * 音频业务失效：媒体卡片置暂停态，任务收敛为 taskKeeping。
-   * 收敛目标是 taskKeeping 而**不是** dataTransfer —— 后者带 10 分钟进度义务
-   * （只能经实况窗履行，本机 401），收敛过去等于把任务送进 10 分 03 秒的取消点。
+   * 音频业务失效：媒体卡片置暂停态，任务收敛为 taskKeeping（无权限时由降级链落到带心跳的 dataTransfer）。
    */
   private async onKeepAliveAudioInvalid(session: avSession.AVSession): Promise<void> {
     await this.setKeepAliveSessionState(session, avSession.PlaybackState.PLAYBACK_STATE_PAUSE);
@@ -911,14 +1040,18 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
       modes = [PREFERRED_MODE];
     }
     try {
-      const effective = await AppPlugin.startTaskWithFallback(this.context, modes);
-      this.keepAliveModes = effective;
-      AppPlugin.keepAliveModesSnapshot = effective;
-      if (effective.includes(MODE_AUDIO_PLAYBACK)) {
-        await this.startKeepAlivePlayback('');
+      const started = await AppPlugin.startTaskWithFallback(this.context, modes);
+      this.keepAliveModes = started.modes;
+      AppPlugin.keepAliveModesSnapshot = started.modes;
+      this.keepAliveReapplyBudget = KEEPALIVE_REAPPLY_BUDGET;
+      this.syncDataTransferHeartbeat(started.modes, started.notificationId);
+      if (started.modes.includes(MODE_AUDIO_PLAYBACK)) {
+        await this.startKeepAlivePlayback(this.keepAliveTitle);
+      } else {
+        await this.stopKeepAlivePlayback();
       }
       hilog.warn(DOMAIN, TAG, 'keep-alive re-applied (%{public}s): %{public}s',
-        trigger, JSON.stringify(effective));
+        trigger, JSON.stringify(started.modes));
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'keep-alive re-apply (%{public}s) failed: %{public}s',
         trigger, JSON.stringify(err));
@@ -971,17 +1104,63 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
         return;
       }
       hilog.warn(DOMAIN, TAG, 'onBackground: keep-alive missing, re-applying');
-      // 用上次实际生效的模式；未记录时用首选模式（taskKeeping），
-      // 不再退回 dataTransfer —— 它在本机没有实况窗通道时是必死的降级项
+      // 用上次实际生效的模式；未记录时用首选模式（taskKeeping）
       const modes = AppPlugin.keepAliveModesSnapshot.length > 0
         ? AppPlugin.keepAliveModesSnapshot
         : [PREFERRED_MODE];
-      const effective = await AppPlugin.startTaskWithFallback(context, modes);
-      AppPlugin.keepAliveModesSnapshot = effective;
+      const started = await AppPlugin.startTaskWithFallback(context, modes);
+      AppPlugin.keepAliveModesSnapshot = started.modes;
+      const plugin = AppPlugin.liveInstance;
+      if (plugin) {
+        plugin.keepAliveModes = started.modes;
+        plugin.keepAliveReapplyBudget = KEEPALIVE_REAPPLY_BUDGET;
+        plugin.syncDataTransferHeartbeat(started.modes, started.notificationId);
+      }
       hilog.warn(DOMAIN, TAG, 'onBackground: keep-alive re-applied %{public}s',
-        JSON.stringify(effective));
+        JSON.stringify(started.modes));
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'onBackground keep-alive check failed: %{public}s',
+        JSON.stringify(err));
+    }
+  }
+
+  /** 供 EntryAbility.onForeground 调用：回前台时重置重申请预算并补拉已失效的长时任务 */
+  static async ensureKeepAliveFromForeground(context: common.UIAbilityContext): Promise<void> {
+    const plugin = AppPlugin.liveInstance;
+    if (plugin) {
+      plugin.keepAliveReapplyBudget = KEEPALIVE_REAPPLY_BUDGET;
+    }
+    if (!AppPlugin.keepAliveDesired) {
+      return;
+    }
+    try {
+      const running = await AppPlugin.queryRunningModes(context);
+      if (running.length > 0) {
+        hilog.info(DOMAIN, TAG, 'onForeground: keep-alive already running: %{public}s',
+          JSON.stringify(running));
+        return;
+      }
+      hilog.warn(DOMAIN, TAG, 'onForeground: keep-alive missing, restoring in foreground');
+      const modes = AppPlugin.keepAliveModesSnapshot.length > 0
+        ? AppPlugin.keepAliveModesSnapshot
+        : [PREFERRED_MODE];
+      const started = await AppPlugin.startTaskWithFallback(context, modes);
+      AppPlugin.keepAliveModesSnapshot = started.modes;
+      if (plugin) {
+        plugin.keepAliveModes = started.modes;
+        plugin.syncDataTransferHeartbeat(started.modes, started.notificationId);
+        if (started.modes.includes(MODE_AUDIO_PLAYBACK)) {
+          await plugin.startKeepAlivePlayback(plugin.keepAliveTitle);
+        } else {
+          await plugin.stopKeepAlivePlayback();
+        }
+        plugin.registerContinuousTaskListeners();
+        plugin.startKeepAliveWatchdog();
+      }
+      hilog.warn(DOMAIN, TAG, 'onForeground: keep-alive restored %{public}s',
+        JSON.stringify(started.modes));
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'onForeground keep-alive restore failed: %{public}s',
         JSON.stringify(err));
     }
   }
@@ -1004,6 +1183,9 @@ export default class AppPlugin implements FlutterPlugin, MethodCallHandler {
         }
       }
       await this.stopKeepAlivePlayback();
+      this.stopDataTransferHeartbeat();
+      this.dataTransferNotificationId = -1;
+      this.keepAliveReapplyBudget = KEEPALIVE_REAPPLY_BUDGET;
       AppPlugin.keepAliveDesired = false;
       this.stopKeepAliveWatchdog();
       result.success(true);

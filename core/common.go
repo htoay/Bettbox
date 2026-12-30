@@ -1,7 +1,10 @@
 package main
 
 import (
-	b "bytes"
+	"core/overlay"
+	"core/platform"
+	"core/profile"
+	t "core/tun"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +13,7 @@ import (
 	"maps"
 	"net/netip"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -23,14 +27,15 @@ import (
 	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/geodata"
 	"github.com/metacubex/mihomo/component/mmdb"
+	"github.com/metacubex/mihomo/component/profile/cachefile"
 	"github.com/metacubex/mihomo/component/resolver"
 	"github.com/metacubex/mihomo/config"
 	"github.com/metacubex/mihomo/constant"
-	"github.com/metacubex/mihomo/constant/features"
 	cp "github.com/metacubex/mihomo/constant/provider"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/route"
 	"github.com/metacubex/mihomo/listener"
+	LC "github.com/metacubex/mihomo/listener/config"
 	"github.com/metacubex/mihomo/log"
 	rp "github.com/metacubex/mihomo/rules/provider"
 	"github.com/metacubex/mihomo/tunnel"
@@ -40,6 +45,7 @@ const healthCheckStartHold = 5 * time.Second
 
 var (
 	currentConfig    *config.Config
+	currentTunInet6  []netip.Prefix
 	currentRawConfig *config.RawConfig
 	version          = 0
 	isRunning        = false
@@ -149,16 +155,76 @@ func updateListeners() {
 	listener.ReCreateShadowSocks(general.ShadowSocksConfig, tunnel.Tunnel)
 	listener.ReCreateVmess(general.VmessConfig, tunnel.Tunnel)
 	listener.ReCreateTuic(general.TuicServer, tunnel.Tunnel)
-	if !features.Android {
+	if runtime.GOOS != "android" {
 		if general.Tun.Enable {
-			syncTunInet6(currentConfig, currentTunInet6)
+			t.SyncInet6(currentConfig, currentTunInet6)
 		}
 		listener.ReCreateTun(general.Tun, tunnel.Tunnel)
 	}
 }
 
+func syncRunningTunInet6() {
+	runLock.Lock()
+	defer runLock.Unlock()
+	if !isRunning || currentConfig == nil || !currentConfig.General.Tun.Enable {
+		return
+	}
+	if !t.SyncInet6(currentConfig, currentTunInet6) {
+		return
+	}
+	if len(currentConfig.General.Tun.Inet6Address) > 0 {
+		log.Infoln("[APP] Outbound IPv6 became available, recreating TUN")
+	} else {
+		log.Infoln("[APP] Outbound IPv6 became unavailable, recreating TUN")
+	}
+	listener.ReCreateTun(currentConfig.General.Tun, tunnel.Tunnel)
+}
+
+func checkTunForwarding() {
+	runLock.Lock()
+	active := isRunning && currentConfig != nil && currentConfig.General.Tun.Enable && currentConfig.General.Tun.AutoRoute
+	var interfaceName string
+	if active {
+		interfaceName = currentConfig.General.Interface
+	}
+	runLock.Unlock()
+	if name := t.CheckForwarding(active, interfaceName); name != "" {
+		sendMessage(Message{Type: TunForwardingMessage, Data: name})
+	}
+}
+
 func stopListeners() {
-	listener.StopListener()
+	listener.ReCreateHTTP(0, nil)
+	listener.ReCreateSocks(0, nil)
+	listener.ReCreateRedir(0, nil)
+	listener.ReCreateTProxy(0, nil)
+	listener.ReCreateMixed(0, nil)
+	listener.ReCreateShadowSocks("", nil)
+	listener.ReCreateVmess("", nil)
+	listener.ReCreateTuic(LC.TuicServer{}, nil)
+	listener.ReCreateTun(LC.Tun{}, nil)
+	listener.PatchTunnel(nil, nil)
+	listener.PatchInboundListeners(map[string]constant.InboundListener{}, nil, true)
+}
+
+func clearRestoredURLTestPicks() {
+	mapping := cachefile.Cache().SelectedMap()
+	for name, proxy := range tunnel.Proxies() {
+		outbound, ok := proxy.(*adapter.Proxy)
+		if !ok || outbound.Type() != constant.URLTest {
+			continue
+		}
+		selector, ok := outbound.ProxyAdapter.(outboundgroup.SelectAble)
+		if !ok {
+			continue
+		}
+		if mapping != nil {
+			if selected, exist := mapping[name]; exist && selected != "" {
+				cachefile.Cache().SetSelected(name, "")
+			}
+		}
+		selector.ForceSet("")
+	}
 }
 
 func patchSelectGroup(mapping map[string]string) {
@@ -180,27 +246,6 @@ func patchSelectGroup(mapping map[string]string) {
 
 		selector.ForceSet(selected)
 	}
-}
-
-func defaultSetupParams() *SetupParams {
-	return &SetupParams{
-		TestURL:     "https://www.gstatic.com/generate_204",
-		SelectedMap: map[string]string{},
-	}
-}
-
-func readFile(path string) ([]byte, error) {
-	file, err := openInputFile(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	var buf b.Buffer
-	if info, err := file.Stat(); err == nil && info.Mode().IsRegular() && info.Size() < 1<<30 {
-		buf.Grow(int(info.Size()) + b.MinRead)
-	}
-	_, err = buf.ReadFrom(file)
-	return buf.Bytes(), err
 }
 
 func updateConfig(params *UpdateParams) {
@@ -303,7 +348,7 @@ func updateConfig(params *UpdateParams) {
 		general.Tun.DNSHijack = *params.Tun.DNSHijack
 		general.Tun.Stack = *params.Tun.Stack
 		general.Tun.DisableICMPForwarding = *params.Tun.DisableICMPForwarding
-		routeFakeIP(currentConfig)
+		t.RouteFakeIP(currentConfig)
 	}
 
 	updateListeners()
@@ -457,13 +502,13 @@ func takePreparedSetup(key string) *preparedSetup {
 	return prepared
 }
 
-func setupKey(params *SetupParams, profile []byte) string {
+func setupKey(params *profile.SetupParams, profileData []byte) string {
 	patch, err := json.Marshal(params.Patch)
 	if err != nil {
 		return ""
 	}
 	hash := sha256.New()
-	hash.Write(profile)
+	hash.Write(profileData)
 	hash.Write([]byte{0})
 	hash.Write(patch)
 	hash.Write([]byte{0})
@@ -473,30 +518,30 @@ func setupKey(params *SetupParams, profile []byte) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
-func loadSetupConfig(params *SetupParams) (*config.RawConfig, string, string, error) {
+func loadSetupConfig(params *profile.SetupParams) (*config.RawConfig, string, string, error) {
 	if params.ScriptedConfig != "" {
-		rawCfg, global, err := loadPatchedConfig(params)
+		rawCfg, global, err := profile.LoadPatched(params)
 		return rawCfg, global, "", err
 	}
 	if params.ProfilePath == "" {
 		return nil, "", "", errors.New("profile path is empty")
 	}
-	buf, err := readFile(params.ProfilePath)
+	buf, err := platform.ReadFile(params.ProfilePath)
 	if err != nil {
 		return nil, "", "", err
 	}
 	key := setupKey(params, buf)
-	rawCfg, err := parseProfile(buf, params.AgeSecretKey)
+	rawCfg, err := profile.Parse(buf, params.AgeSecretKey)
 	if err != nil || params.Patch == nil {
 		return rawCfg, "", key, err
 	}
-	global, err := applyPatch(rawCfg, params.Patch)
+	global, err := profile.ApplyPatch(rawCfg, params.Patch)
 	return rawCfg, global, key, err
 }
 
-func prepareSetup(params *SetupParams) (*preparedSetup, error) {
+func prepareSetup(params *profile.SetupParams) (*preparedSetup, error) {
 	if params.ScriptedConfig == "" && params.ProfilePath != "" {
-		buf, err := readFile(params.ProfilePath)
+		buf, err := platform.ReadFile(params.ProfilePath)
 		if err != nil {
 			return nil, err
 		}
@@ -511,17 +556,17 @@ func prepareSetup(params *SetupParams) (*preparedSetup, error) {
 		return nil, err
 	}
 
-	tunInet6 := prepareRawTunIPv6(rawCfg)
+	tunInet6 := t.PrepareRawIPv6(rawCfg)
 	utils.ClearRegexpCache()
 	cfg, err := config.ParseRawConfig(rawCfg)
 	if err != nil {
 		return nil, err
 	}
-	routeFakeIP(cfg)
+	t.RouteFakeIP(cfg)
 	return &preparedSetup{key: key, rawCfg: rawCfg, cfg: cfg, global: global, tunInet6: tunInet6}, nil
 }
 
-func setupConfig(params *SetupParams) (global string, err error) {
+func setupConfig(params *profile.SetupParams) (global string, err error) {
 	runLock.Lock()
 	defer runLock.Unlock()
 	defer func() {
@@ -540,10 +585,10 @@ func setupConfig(params *SetupParams) (global string, err error) {
 	if err != nil {
 		return "", err
 	}
-	preloadBundledRuleSets(prepared.rawCfg)
+	profile.PreloadBundledRuleSets(prepared.rawCfg)
 	applyStart := time.Now()
 	oldProxies, oldProviders := tunnel.Proxies(), tunnel.Providers()
-	closeOverlays(oldProxies, oldProviders)
+	overlay.CloseAll(oldProxies, oldProviders)
 	currentConfig = prepared.cfg
 	geoDataLock.Lock()
 	currentRawConfig = residentRawConfig(prepared.rawCfg)
@@ -555,6 +600,7 @@ func setupConfig(params *SetupParams) (global string, err error) {
 		provider.HoldHealthChecks(healthCheckStartHold)
 	}
 	hub.ApplyConfig(currentConfig)
+	clearRestoredURLTestPicks()
 	closeIdleOutbounds(oldProxies, oldProviders)
 	closeStaleWireGuards(oldProxies, oldProviders)
 	resetGroupShapes()
@@ -567,15 +613,23 @@ func setupConfig(params *SetupParams) (global string, err error) {
 		selectedMap["GLOBAL"] = prepared.global
 	}
 	patchSelectGroup(selectedMap)
-	scheduleSmartPick()
+	go rebuildSmartPick()
 	updateListeners()
-	storeAutoOverlays(params.Patch)
+	var autoOverlays []string
+	if params.Patch != nil {
+		for _, node := range params.Patch.Nodes {
+			if node.AutoConnect && overlay.IsProxy(node.Proxy) {
+				autoOverlays = append(autoOverlays, node.ID)
+			}
+		}
+	}
+	overlay.StoreAuto(autoOverlays)
 	if isRunning {
-		activateAutoOverlays()
+		overlay.ActivateAuto()
 	}
 	tryUnloadGeoData()
 	debug.FreeOSMemory()
-	schedulePermissionSync()
+	platform.SchedulePermissionSync()
 	log.Infoln(
 		"[APP] setup config: prepare %s (reused: %t), apply %s",
 		applyStart.Sub(prepareStart).Round(time.Millisecond),
@@ -583,11 +637,4 @@ func setupConfig(params *SetupParams) (global string, err error) {
 		time.Since(applyStart).Round(time.Millisecond),
 	)
 	return prepared.global, nil
-}
-
-func UnmarshalJson(data []byte, v any) error {
-	decoder := json.NewDecoder(b.NewReader(data))
-	decoder.UseNumber()
-	err := decoder.Decode(v)
-	return err
 }

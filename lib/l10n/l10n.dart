@@ -484,26 +484,6 @@ class AppLocalizations {
     );
   }
 
-  /// `Loopback Protection`
-  String get loopbackProtection {
-    return Intl.message(
-      'Loopback Protection',
-      name: 'loopbackProtection',
-      desc: '',
-      args: [],
-    );
-  }
-
-  /// `Block loopback traffic from errors`
-  String get loopbackProtectionDesc {
-    return Intl.message(
-      'Block loopback traffic from errors',
-      name: 'loopbackProtectionDesc',
-      desc: '',
-      args: [],
-    );
-  }
-
   /// `Disable QUIC`
   String get disableQuic {
     return Intl.message(
@@ -1074,11 +1054,11 @@ class AppLocalizations {
     return Intl.message('Install', name: 'install', desc: '', args: []);
   }
 
-  /// `Update download started`
-  String get updateDownloadStarted {
+  /// `Download in Background`
+  String get backgroundDownload {
     return Intl.message(
-      'Update download started',
-      name: 'updateDownloadStarted',
+      'Download in Background',
+      name: 'backgroundDownload',
       desc: '',
       args: [],
     );
@@ -4309,16 +4289,6 @@ class AppLocalizations {
     );
   }
 
-  /// `Fallback Filter`
-  String get fallbackFilter {
-    return Intl.message(
-      'Fallback Filter',
-      name: 'fallbackFilter',
-      desc: '',
-      args: [],
-    );
-  }
-
   /// `Node Private DNS`
   String get nodeDns {
     return Intl.message(
@@ -6414,11 +6384,11 @@ class AppLocalizations {
     );
   }
 
-  /// `Use HTTPS`
-  String get dashboardPanelHttps {
+  /// `Use HTTPS links`
+  String get useHttpsLink {
     return Intl.message(
-      'Use HTTPS',
-      name: 'dashboardPanelHttps',
+      'Use HTTPS links',
+      name: 'useHttpsLink',
       desc: '',
       args: [],
     );
@@ -11983,6 +11953,56 @@ class AppLocalizations {
     );
   }
 
+  /// `Please import using standard share links or YAML`
+  String get nodeImportFullConfig {
+    return Intl.message(
+      'Please import using standard share links or YAML',
+      name: 'nodeImportFullConfig',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Please import regular subscription links on the Profiles page`
+  String get nodeImportSubscriptionUrl {
+    return Intl.message(
+      'Please import regular subscription links on the Profiles page',
+      name: 'nodeImportSubscriptionUrl',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Please import using a standard URI share link`
+  String get nodeImportInnerFormat {
+    return Intl.message(
+      'Please import using a standard URI share link',
+      name: 'nodeImportInnerFormat',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `{scheme}:// links aren't supported yet`
+  String nodeImportUnsupportedScheme(Object scheme) {
+    return Intl.message(
+      '$scheme:// links aren\'t supported yet',
+      name: 'nodeImportUnsupportedScheme',
+      desc: '',
+      args: [scheme],
+    );
+  }
+
+  /// `{name} isn't supported by the current core`
+  String nodeImportUnsupportedTransport(Object name) {
+    return Intl.message(
+      '$name isn\'t supported by the current core',
+      name: 'nodeImportUnsupportedTransport',
+      desc: '',
+      args: [name],
+    );
+  }
+
   /// `Add from the clipboard, a QR code, a file or manual input, or register WARP`
   String get addNodeDesc {
     return Intl.message(
@@ -12668,6 +12688,18 @@ class AppLocalizations {
       name: 'overlayRulesExist',
       desc: '',
       args: [],
+    );
+  }
+
+  /// `{count, plural, one{Also remove {count} associated routing rule} other{Also remove {count} associated routing rules}}`
+  String deleteNodeRulesTip(num count) {
+    return Intl.plural(
+      count,
+      one: 'Also remove $count associated routing rule',
+      other: 'Also remove $count associated routing rules',
+      name: 'deleteNodeRulesTip',
+      desc: '',
+      args: [count],
     );
   }
 
@@ -13751,6 +13783,41 @@ class AppLocalizations {
   /// `Turn on`
   String get enable {
     return Intl.message('Turn on', name: 'enable', desc: '', args: []);
+  }
+
+  /// `Startup`
+  String get startup {
+    return Intl.message('Startup', name: 'startup', desc: '', args: []);
+  }
+
+  /// `Display`
+  String get display {
+    return Intl.message('Display', name: 'display', desc: '', args: []);
+  }
+
+  /// `Notifications`
+  String get notification {
+    return Intl.message(
+      'Notifications',
+      name: 'notification',
+      desc: '',
+      args: [],
+    );
+  }
+
+  /// `Nodes`
+  String get infoNodes {
+    return Intl.message('Nodes', name: 'infoNodes', desc: '', args: []);
+  }
+
+  /// `Groups`
+  String get infoGroups {
+    return Intl.message('Groups', name: 'infoGroups', desc: '', args: []);
+  }
+
+  /// `Rules`
+  String get infoRules {
+    return Intl.message('Rules', name: 'infoRules', desc: '', args: []);
   }
 
   /// `Related Settings`

@@ -29,10 +29,46 @@ extension ArchiveExt on Archive {
   }
 }
 
+const restoreStagingDirectoryName = 'restore';
+
+Future<Directory> createRestoreStaging(String homeDirPath) async {
+  final root = Directory(join(homeDirPath, restoreStagingDirectoryName));
+  await root.create(recursive: true);
+  final expire = DateTime.now().subtract(const Duration(hours: 1));
+  try {
+    await for (final entity in root.list(followLinks: false)) {
+      try {
+        if (await _isStaleRestoreLeftover(entity, expire)) {
+          await entity.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
+  } catch (_) {}
+  return root.createTemp('restore');
+}
+
+Future<bool> _isStaleRestoreLeftover(
+  FileSystemEntity entity,
+  DateTime expire,
+) async {
+  if (entity is! Directory) {
+    return (await entity.stat()).modified.isBefore(expire);
+  }
+  var hasChild = false;
+  await for (final child in entity.list(followLinks: false)) {
+    hasChild = true;
+    if (!(await child.stat()).modified.isBefore(expire)) {
+      return false;
+    }
+  }
+  return hasChild || (await entity.stat()).modified.isBefore(expire);
+}
+
 Future<void> restoreBackupFiles(
   Iterable<ArchiveFile> profiles,
-  String homeDirPath,
-) async {
+  String homeDirPath, {
+  bool overwrite = true,
+}) async {
   final canonicalHome = canonicalize(homeDirPath);
   for (final profile in profiles) {
     final normalizedName = profile.name.replaceAll('\\', '/');
@@ -40,6 +76,7 @@ Future<void> restoreBackupFiles(
     final targetPath = canonicalize(join(homeDirPath, normalizedName));
     if (!isWithin(canonicalHome, targetPath)) continue;
     final file = File(targetPath);
+    if (!overwrite && await file.exists()) continue;
     await file.create(recursive: true);
     await file.writeAsBytes(profile.content);
   }

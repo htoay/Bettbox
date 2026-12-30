@@ -31,6 +31,10 @@ final _bridgeInterfaceRegExp = RegExp(
   caseSensitive: false,
 );
 
+bool _isVirtualInterface(String name) =>
+    _virtualInterfaceRegExp.hasMatch(name) ||
+    _bridgeInterfaceRegExp.hasMatch(name);
+
 class Utils {
   Color? getDelayColor(int? delay) {
     if (delay == null) return null;
@@ -367,8 +371,10 @@ class Utils {
   }
 
   int getProfilesColumns(double viewWidth) {
-    return min(max((viewWidth / 320).floor(), 1), 3);
+    return max(min(viewWidth ~/ 320, 3), getProfilesRoomyColumns(viewWidth));
   }
+
+  int getProfilesRoomyColumns(double viewWidth) => max(viewWidth ~/ 400, 1);
 
   final _indexPrimary = [50, 100, 200, 300, 400, 500, 600, 700, 800, 850, 900];
 

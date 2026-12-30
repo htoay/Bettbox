@@ -6,6 +6,7 @@ import "C"
 import (
 	"context"
 	bridge "core/dart-bridge"
+	"core/overlay"
 	"core/platform"
 	"core/state"
 	"core/toolbox"
@@ -169,10 +170,12 @@ func handleStartTun(fd int, callback unsafe.Pointer) {
 	}
 	tunHandler.Store(handler)
 	initTunHook()
+	overlay.ResetAll(tunnel.Proxies(), tunnel.Providers())
 	tunListener, err := t.Start(fd, currentConfig.General.Tun.Device, currentConfig.General.Tun.Stack, currentConfig.General.Tun.DisableICMPForwarding, uint32(currentConfig.General.Tun.MTU), currentConfig.General.IPv6, currentConfig.General.Tun.CongestionController)
 	if tunListener != nil {
 		log.Infoln("TUN address: %v", tunListener.Address())
 		handler.listener = tunListener
+		overlay.ActivateAuto()
 	} else {
 		log.Errorln("[APP] start TUN failed: %v", err)
 		removeTunHook()
